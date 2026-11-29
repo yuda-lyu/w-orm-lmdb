@@ -1,11 +1,11 @@
 {
   "name": "w-orm-lmdb",
-  "version": "1.0.92",
+  "version": "1.0.93",
   "main": "dist/w-orm-lmdb.umd.js",
   "dependencies": {
     "lmdb": "^3.5.11",
     "mingo": "^7.2.7",
-    "wsemi": "^1.9.85"
+    "wsemi": "^1.9.86"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.32"
