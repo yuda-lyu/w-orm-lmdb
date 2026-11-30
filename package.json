@@ -1,14 +1,14 @@
 {
   "name": "w-orm-lmdb",
-  "version": "1.0.94",
+  "version": "1.0.95",
   "main": "dist/w-orm-lmdb.umd.js",
   "dependencies": {
     "lmdb": "^3.5.11",
     "mingo": "^7.2.7",
-    "wsemi": "^1.9.87"
+    "wsemi": "^1.9.88"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.32"
+    "w-package-tools": "^1.1.33"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

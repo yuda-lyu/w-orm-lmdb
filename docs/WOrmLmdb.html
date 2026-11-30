@@ -133,7 +133,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line106">line 106</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line107">line 107</a>
     </li></ul></dd>
     
 
@@ -639,7 +639,8 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
 本程序或其他程序同時寫入不致產生撕裂(直接複製或壓縮data.mdb可能讀到寫入中之頁面而不一致)，亦不阻擋寫入。
 快照含呼叫前已await完成之寫入；呼叫當下進行中而未完成之寫入不保證含入。備份進行期間環境保有一個讀交易，期間被覆寫之頁面不被回收，資料庫檔可能暫時增大。</p>
 <p>目標fpTar為資料夾：不存在時(含其上層)自動建立；已存在時須為空資料夾，否則整批reject而不寫入任何東西(不覆蓋、不合併)；
-不得為本資料表自身之資料夾或其內(以實體路徑比對，經符號連結或連接點之別名亦同)。完成後目標內只有data.mdb(不含lock.mdb)，其為完整之LMDB資料庫檔，
+不得為本資料表自身之資料夾或其內(以實體路徑比對，經符號連結、連接點(含指向磁碟區路徑者)、subst磁碟、8.3短名或<code>\\?\</code>前綴之別名亦同；其內名稱以..起首之資料夾如..old亦屬其內)。
+完成後目標內只有data.mdb(不含lock.mdb)，其為完整之LMDB資料庫檔，
 還原法為將data.mdb置於資料表資料夾(url/db/cl)內以WOrmLmdb開啟，或直接以lmdb開啟該目標資料夾。
 備份先寫於目標內之暫存子資料夾，完成後再確認目標內除該暫存夾外別無他物(備份期間他處於目標內建立東西者整批reject且不動該東西)，才以改名將data.mdb移入目標、再刪暫存子資料夾，故目標內出現data.mdb即表示複製已完成；
 失敗時移除暫存子資料夾，並自目標向上逐層移除本次所建立之資料夾(僅限空資料夾，他處於其內建立之內容不刪)，已存在之空目標資料夾原樣保留。</p>
@@ -649,13 +650,15 @@ string contains NUL、string contains lone surrogate)。已關閉之實例整批
 <p>使用限制: 資料庫較大且備份期間有無間歇之持續寫入(例如寫入迴圈不留空檔地連續提交)時，備份可能停住甚久
 (實測約12MB資料庫、每秒百餘批之連續寫入下偶有逾百秒；裸lmdb-js之db.backup同樣如此，屬lmdb層而非本套件)。
 停住期間寫入不受阻擋，但close()會等候備份而同樣不結束。建議備份期間讓寫入有間歇，或於寫入較少時備份。</p>
+<p>Limitation (network-share paths): a UNC path that points back to this machine, such as <code>\\localhost\C$\...</code>, is not resolved to the local folder;
+a target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.</p>
 <p>註: 以另一程序備份時，於該程序以同一url、db、cl建構實例後呼叫本函數即可(讀取可由任意多個程序進行)；建構不存在之資料表會建立空環境，請只對既有資料表備份。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1673">line 1673</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1678">line 1678</a>
     </li></ul></dd>
     
 
@@ -939,7 +942,7 @@ string contains NUL、string contains lone surrogate)。已關閉之實例整批
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1350">line 1350</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1351">line 1351</a>
     </li></ul></dd>
     
 
@@ -1121,7 +1124,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1548">line 1548</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1549">line 1549</a>
     </li></ul></dd>
     
 
@@ -1299,7 +1302,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line783">line 783</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line784">line 784</a>
     </li></ul></dd>
     
 
@@ -1590,7 +1593,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line930">line 930</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line931">line 931</a>
     </li></ul></dd>
     
 
@@ -1755,7 +1758,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1062">line 1062</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1063">line 1063</a>
     </li></ul></dd>
     
 
@@ -2083,7 +2086,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line646">line 646</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line647">line 647</a>
     </li></ul></dd>
     
 
@@ -2262,7 +2265,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line718">line 718</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line719">line 719</a>
     </li></ul></dd>
     
 
@@ -2419,7 +2422,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Nov 30 2026 01:55:55 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Nov 30 2026 09:14:51 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

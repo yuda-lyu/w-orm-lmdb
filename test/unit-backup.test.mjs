@@ -57,7 +57,45 @@ describe('backup', function() {
         return evs
     }
 
-    //sample, 具代表性之數據(中文、emoji、U+FFFD、巢狀、陣列、Date、數字、布林、null)
+    //shortOf, 取Windows之8.3短名(cmd之%~sf, 以/u輸出UTF-16LE, 避免非ASCII資料夾名被代碼頁解壞); 取不到回''
+    let shortOf = (p) => {
+        let r = spawnSync('cmd.exe', ['/d', '/u', '/s', '/c', `"for %A in ("${p}") do @echo %~sfA"`], { windowsHide: true, windowsVerbatimArguments: true, timeout: 10000 })
+        return r.stdout ? r.stdout.toString('utf16le').trim() : ''
+    }
+
+    //volumeOf, 取磁碟機根之磁碟區路徑(\\?\Volume{...}\, mountvol <根> /L, 不需系統管理員); 取不到回''
+    let volumeOf = (p) => {
+        let r = spawnSync('mountvol.exe', [`${p.slice(0, 2)}\\`, '/L'], { windowsHide: true, timeout: 10000 })
+        let m = /\\\\\?\\Volume\{[0-9a-fA-F-]+\}\\/.exec(r.stdout ? r.stdout.toString('latin1') : '')
+        return m ? m[0] : ''
+    }
+
+    //uncOf, 磁碟機路徑之本機回送UNC寫法(管理分享)
+    let uncOf = (p) => `\\\\localhost\\${p[0].toLowerCase()}$${p.slice(2)}`
+
+    //guardSame, 呼叫backup前核對別名所指與夾具為同一資料夾(檔案識別ino相同), 避免別名解錯而寫到夾具以外
+    let guardSame = (alias, expected) => assert.strict.equal(fs.statSync(alias, { bigint: true }).ino, fs.statSync(expected, { bigint: true }).ino, 'alias should refer to the fixture folder')
+
+    //withSrcLong, 每案獨立之夾具: 來源資料表(2筆, 資料夾名超過8字元使8.3短名異於長名, storage為其資料表資料夾之絕對路徑)與資料表外之資料夾outside
+    let withSrcLong = async(fn) => {
+        seq++
+        let base = path.resolve(`${root}/aliasCaseFolder${seq}`)
+        let url = path.join(base, 'sourceUrlFolderName')
+        let wo = WOrm({ url, db: 'databaseFolderName', cl: 'tableFolderName' })
+        try {
+            await wo.insertBulk(sample(2))
+            let storage = path.join(url, 'databaseFolderName', 'tableFolderName')
+            let outside = path.join(base, 'outsideFolderName')
+            fs.mkdirSync(outside)
+            let evs = observe(wo)
+            await fn({ wo, base, storage, outside, evs })
+        }
+        finally {
+            await wo.close()
+        }
+    }
+
+    //sample,具代表性之數據(中文、emoji、U+FFFD、巢狀、陣列、Date、數字、布林、null)
     let sample = (n) => {
         let rs = []
         for (let i = 0; i < n; i++) {
@@ -507,6 +545,292 @@ describe('backup', function() {
             finally {
                 await wo.close()
             }
+        })
+    })
+
+    describe('目標在來源資料表資料夾內外之判定', function() {
+        //依據: backup之JSDoc與README(Consistent backup之Target)[目標不得為本資料表自身之資料夾或其內, 以實體路徑比對, 其內名稱以..起首之資料夾亦屬其內]、
+        //帳本R-BACKUP-01規則2: 同一路徑(path.relative為空字串)或嚴格位於其內(wsemi之isPathInside, 按路徑分段判定)判為內, 其餘判為外
+        let msgIn = 'can not backup by target inside the source table folder'
+        let isWin = process.platform === 'win32'
+
+        //listAll, 資料夾下全部項目之相對路徑(遞迴, 不跟進連結)
+        let listAll = (fd) => {
+            let rs = []
+            let walk = (rel) => {
+                for (let e of fs.readdirSync(path.join(fd, rel), { withFileTypes: true })) {
+                    let r = rel === '' ? e.name : `${rel}/${e.name}`
+                    rs.push(r)
+                    if (e.isDirectory()) {
+                        walk(r)
+                    }
+                }
+            }
+            walk('')
+            return rs.sort()
+        }
+
+        //withSrc, 每案獨立之來源資料表(2筆資料, storage為其資料表資料夾url/db/cl)
+        let withSrc = async(fn) => {
+            let wo = mkWo()
+            let storage = `${root}/src${seq}/worm/t`
+            try {
+                await wo.insertBulk(sample(2))
+                let evs = observe(wo)
+                await fn({ wo, storage, evs })
+            }
+            finally {
+                await wo.close()
+            }
+        }
+
+        //chkIn, 判為內: 以固定訊息整批reject、error事件恰一次、不發change、來源資料夾內不新增任何東西、資料仍在
+        let chkIn = async({ wo, storage, evs }, tar) => {
+            let before = listAll(storage)
+            await assert.rejects(() => wo.backup(tar), (err) => msgOf(err) === msgIn)
+            assert.strict.deepStrictEqual(evs, [{ t: 'error', mode: 'backup', data: null, err: msgIn }])
+            assert.strict.deepStrictEqual(listAll(storage), before)
+            assert.strict.equal((await wo.select()).length, 2)
+        }
+
+        //chkOut, 判為外: 備份成功且產物在目標、不發事件、來源資料夾內不新增任何東西
+        let chkOut = async({ wo, storage, evs }, tar) => {
+            let before = listAll(storage)
+            let r = await wo.backup(tar)
+            assert.strict.equal(r.ok, 1)
+            assert.strict.equal(r.fpData, path.resolve(tar, 'data.mdb'))
+            assert.strict.equal(fs.statSync(r.fpData).size, r.size)
+            assert.strict.deepStrictEqual(evs, [])
+            assert.strict.deepStrictEqual(listAll(storage), before)
+        }
+
+        //upper, 大小寫不同之同一資料夾寫法(Windows之路徑不分大小寫)
+        let upper = (s) => path.resolve(s).toUpperCase()
+
+        //案例表: [名稱, 目標(由資料表資料夾字串組出), 僅Windows]
+        let casesIn = [
+            ['基準夾本身', (s) => s],
+            ['基準夾本身(尾隨/.)', (s) => `${s}/.`],
+            ['子項', (s) => `${s}/sub`],
+            ['深層子項', (s) => `${s}/a/b`],
+            ['經..繞回基準夾之子項', (s) => `${s}/../t/sub`],
+            ['名稱以..起首之子項(..foo)', (s) => `${s}/..foo`],
+            ['名稱以..起首之子項之下層', (s) => `${s}/..foo/day1`],
+            ['名稱全為點之子項(...)', (s) => `${s}/...`],
+            ['子項之下名稱以..起首', (s) => `${s}/sub/..foo`],
+            ['絕對路徑寫法之..起首子項', (s) => path.resolve(s, '..foo')],
+            ['大小寫不同之基準夾本身', (s) => upper(s), true],
+            ['大小寫不同之子項', (s) => `${upper(s)}\\SUB`, true],
+            ['大小寫不同之..起首子項', (s) => `${upper(s)}\\..Foo`, true],
+        ]
+        let casesOut = [
+            ['同層(../x)', (s) => `${s}/../x`],
+            ['同層而名稱以..起首(../..x)', (s) => `${s}/../..x`],
+            ['上兩層之下(../../x)', (s) => `${s}/../../x`],
+            ['名稱以基準夾名起首之同層(tx)', (s) => `${s}x`],
+            ['名稱以基準夾名接..起首之同層(t..x)', (s) => `${s}..x`],
+            ['絕對路徑在外', () => path.resolve(root, `outabs${seq}`)],
+            ['大小寫不同之同層', (s) => `${upper(s)}\\..\\Y`, true],
+        ]
+
+        casesIn.forEach(([name, mkTar, onlyWin]) => {
+            it(`判為內: ${name}`, async function() {
+                if (onlyWin && !isWin) {
+                    this.skip()
+                }
+                await withSrc((c) => chkIn(c, mkTar(c.storage)))
+            })
+        })
+
+        casesOut.forEach(([name, mkTar, onlyWin]) => {
+            it(`判為外: ${name}`, async function() {
+                if (onlyWin && !isWin) {
+                    this.skip()
+                }
+                await withSrc((c) => chkOut(c, mkTar(c.storage)))
+            })
+        })
+
+        it('判為內: 已存在之空資料夾而名稱以..起首', async function() {
+            await withSrc(async(c) => {
+                fs.mkdirSync(`${c.storage}/..old`)
+                await chkIn(c, `${c.storage}/..old`)
+            })
+        })
+
+        it('判為內: 經連接點別名指向資料夾內名稱以..起首之子項', async function() {
+            await withSrc(async(c) => {
+                let jn = path.resolve(`${root}/jnIn${seq}`)
+                fs.symlinkSync(path.resolve(c.storage), jn, 'junction')
+                try {
+                    await chkIn(c, `${jn}/..foo`)
+                }
+                finally {
+                    fs.rmSync(jn, { recursive: false, force: true })
+                }
+            })
+        })
+
+        it('判為外: 資料夾內名稱以..起首之連接點指向外部者, 依實體路徑判定', async function() {
+            await withSrc(async(c) => {
+                let out = path.resolve(`${root}/jnTar${seq}`)
+                fs.mkdirSync(out)
+                let jn = path.resolve(c.storage, '..jn')
+                fs.symlinkSync(out, jn, 'junction')
+                try {
+                    let r = await c.wo.backup(`${jn}/b`)
+                    assert.strict.equal(r.ok, 1)
+                    assert.strict.deepStrictEqual(fs.readdirSync(path.join(out, 'b')), ['data.mdb'])
+                    assert.strict.deepStrictEqual(c.evs, [])
+                }
+                finally {
+                    fs.rmSync(jn, { recursive: false, force: true })
+                }
+            })
+        })
+
+        it('判為外: 上層(..), 因目標非空而拒收', async function() {
+            await withSrc(async(c) => {
+                await assert.rejects(() => c.wo.backup(`${c.storage}/..`), (err) => msgOf(err) === 'can not backup by target folder which is not empty')
+            })
+        })
+
+        it('判為外: 另一磁碟機上之同形路徑(通過內外判定, 於建立資料夾時失敗)', async function() {
+            //取一個不存在之磁碟機代號, 不於本資料夾以外寫入任何東西
+            let drive = isWin ? [...'ZYXWVUTSRQ'].find((v) => !fs.existsSync(`${v}:\\`)) : undefined
+            if (drive === undefined) {
+                this.skip()
+            }
+            await withSrc(async(c) => {
+                let tar = `${drive}:${path.resolve(c.storage).slice(2)}\\sub`
+                await assert.rejects(() => c.wo.backup(tar), (err) => msgOf(err).startsWith('can not backup, ENOENT'))
+            })
+        })
+
+        //帳本R-BACKUP-01規則2[解開失敗則用原路徑]: 注入fs.realpathSync.native失敗, 兩側皆以原路徑比對, Windows之路徑不分大小寫
+        it('判為內: 實體路徑解開失敗時以原路徑比對, 大小寫不同之子項仍判為內', async function() {
+            if (!isWin) {
+                this.skip()
+            }
+            await withSrc(async(c) => {
+                let orig = fs.realpathSync.native
+                fs.realpathSync.native = () => {
+                    throw Object.assign(new Error('injected realpath failure'), { code: 'EPERM' })
+                }
+                try {
+                    await chkIn(c, `${upper(c.storage)}\\SUB`)
+                }
+                finally {
+                    fs.realpathSync.native = orig
+                }
+            })
+        })
+
+        //Windows之別名寫法: [名稱, 由欲指向之資料夾fd與本案夾具base組出{ p: 指向fd之路徑, clean: 清除函數 }, 本機取不到者回null]
+        //指回本機之UNC寫法為README記載之使用限制, 不列
+        let aliases = [
+            ['8.3短名', (fd) => {
+                let s = shortOf(fd)
+                return s !== '' && s.toLowerCase() !== fd.toLowerCase() ? { p: s } : null
+            }],
+            ['指向磁碟區路徑之連接點', (fd, base) => {
+                let v = volumeOf(fd)
+                if (v === '') {
+                    return null
+                }
+                let jn = path.join(base, 'volJn')
+                fs.symlinkSync(`${v}${fd.slice(3)}`, jn, 'junction')
+                //清除一律非遞迴(此類連接點lstat視為資料夾, 遞迴刪除會跟進其指向)
+                return { p: jn, clean: () => fs.rmdirSync(jn) }
+            }],
+        ]
+        let aliasPrefixed = ['\\\\?\\前綴', (fd) => ({ p: `\\\\?\\${fd}` })]
+
+        //runAlias, 以別名指向fd, 核對為同一資料夾後執行fun
+        let runAlias = async(ctx, mk, fd, base, fun) => {
+            let a = mk(fd, base)
+            if (a === null) {
+                ctx.skip()
+            }
+            try {
+                guardSame(a.p, fd)
+                await fun(a.p)
+            }
+            finally {
+                if (a.clean) {
+                    a.clean()
+                }
+            }
+        }
+
+        let aliasesIn = [...aliases, aliasPrefixed]
+        aliasesIn.forEach(([name, mk]) => {
+            it(`判為內: 經${name}指向資料表資料夾內之子項`, async function() {
+                if (!isWin) {
+                    this.skip()
+                }
+                await withSrcLong((c) => runAlias(this, mk, c.storage, c.base, (p) => chkIn(c, `${p}\\sub`)))
+            })
+        })
+
+        aliases.forEach(([name, mk]) => {
+            it(`判為外: 經${name}指向資料表外之資料夾, 備份成功`, async function() {
+                if (!isWin) {
+                    this.skip()
+                }
+                await withSrcLong((c) => runAlias(this, mk, c.outside, c.base, async(p) => {
+                    let r = await c.wo.backup(`${p}\\bak`)
+                    assert.strict.equal(r.ok, 1)
+                    assert.strict.deepStrictEqual(fs.readdirSync(path.join(c.outside, 'bak')), ['data.mdb'])
+                    assert.strict.deepStrictEqual(c.evs, [])
+                }))
+            })
+        })
+    })
+
+    describe('目標別名寫法之失敗清理(Windows)', function() {
+        //依據: README(Complete or absent)與backup之JSDoc[失敗時自目標向上逐層移除本次所建立之資料夾(僅限空資料夾), 原有之資料夾不動]、帳本R-BACKUP-01規則3;
+        //fs.mkdirSync(recursive)對磁碟機路徑回\\?\C:\…、對UNC路徑回\\?\UNC\…, 清理之上界須與目標以同一寫法比對
+        //案例: [名稱, 以原有之空資料夾keep組出指向keep之寫法(核對用)與目標]
+        let cases = [
+            ['本機回送UNC', (keep) => ({ alias: uncOf(keep), tar: `${uncOf(keep)}\\new1\\new2` })],
+            ['\\\\?\\UNC\\前綴(新資料夾名短)', (keep) => ({ alias: uncOf(keep), tar: `\\\\?\\UNC\\${uncOf(keep).slice(2)}\\n` })],
+            ['\\\\?\\前綴(新資料夾名短)', (keep) => ({ alias: `\\\\?\\${keep}`, tar: `\\\\?\\${keep}\\n` })],
+            ['\\\\?\\前綴', (keep) => ({ alias: `\\\\?\\${keep}`, tar: `\\\\?\\${keep}\\new1\\new2` })],
+        ]
+
+        cases.forEach(([name, mk]) => {
+            it(`失敗清理: 目標為${name}寫法, 只移除本次建立之資料夾, 原有之空資料夾與其上層保留`, async function() {
+                if (process.platform !== 'win32') {
+                    this.skip()
+                }
+                await withSrcLong(async(c) => {
+                    let parent = path.join(c.base, 'preExistingEmptyFolder')
+                    let keep = path.join(parent, 'k')
+                    fs.mkdirSync(keep, { recursive: true })
+                    let { alias, tar } = mk(keep)
+
+                    //本機回送分享不可用者(無管理分享)略過
+                    if (!fs.existsSync(alias)) {
+                        this.skip()
+                    }
+                    guardSame(alias, keep)
+
+                    //注入移入時之失敗(\\?\寫法於lmdb之複製即失敗, 不及此處)
+                    let orig = fs.renameSync
+                    fs.renameSync = () => {
+                        throw Object.assign(new Error('injected rename failure'), { code: 'EPERM' })
+                    }
+                    try {
+                        await assert.rejects(() => c.wo.backup(tar), (err) => msgOf(err).startsWith('can not backup, '))
+                    }
+                    finally {
+                        fs.renameSync = orig
+                    }
+                    assert.strict.deepStrictEqual(fs.readdirSync(parent), ['k'], 'pre-existing folders should remain')
+                    assert.strict.deepStrictEqual(fs.readdirSync(keep), [], 'folders created by this call should be removed')
+                })
+            })
         })
     })
 
