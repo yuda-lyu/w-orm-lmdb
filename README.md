@@ -8,6 +8,24 @@ An operator for lmdb in nodejs.
 [![npm download](https://img.shields.io/npm/dm/w-orm-lmdb.svg)](https://npmjs.org/package/w-orm-lmdb) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-orm-lmdb.svg)](https://www.jsdelivr.com/package/npm/w-orm-lmdb)
 
+## 定位
+以LMDB為後端之w-orm系列資料庫操作套件
+
+## 何時用 / 不適用
+- 適用:本機內嵌、免架設資料庫伺服器,由單一程序寫入、其他程序需讀到最新數據
+- 適用:服務運行中須產生一致性備份(專屬函數 `backup`)
+- 不適用:多個程序同時寫入同一資料表(僅保證單一程序內之寫入原子性),請改用 w-orm-mongodb、w-orm-postgresql 或 w-orm-reladb
+- 不適用:大量數據之頻繁條件查詢(`select` 讀出全表於記憶體過濾,無索引),請改用 w-orm-reladb、w-orm-postgresql 或 w-orm-mongodb
+
+## API 一覽
+<!-- wpt:api:start -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WOrmLmdb | [opt], [opt.url], [opt.db], [opt.cl], [opt.useCache], [opt.autoGenPk], [opt.logDetail], [opt.funLog] | 操作資料庫(LMDB) |
+
+<!-- wpt:api:end -->
+
 ## Keypoint
 
 注意: 因lmdb-js綁定層限制, 跨程序同時寫入無法保證原子性, 寫入須由單一程序進行, 或自行以跨程序鎖序列化. 讀取則可見呼叫前已提交之資料, 含其他程序與同一程序其他實例之提交(select開啟useCache時除外).
@@ -241,14 +259,37 @@ There is no transition period.
 - Changed: a row whose `id` is **inherited** or an own **non-enumerable** property is now treated as not given (see "Primary key: not given vs. given"). Before, the inherited value was read as the key although the stored row keeps only own properties: with no stored row of the same value, `insert`, `insertBulk` and `save` wrote a row **without an `id` field**; with one, `insert` silently skipped the row (`nInserted: 0`), `insertBulk` rejected the whole call (`can not insertBulk by existed id[...]`), `save` **overwrote** that stored row and `del` **deleted** it. Now `autoGenPk: true` generates a key and writes the row (no stored row is touched), `autoGenPk: false` rejects with the "without valid id" message, and `del` answers `ok: 0` for that row. An inherited **number or object** `id` used to be refused with `invalid id: not a string`; it is now also treated as not given (generated key, or the "without valid id" rejection). `del` of an inherited non-string still answers `invalid id: not a string`. Migration: put the primary key on the row itself (an own, enumerable property, e.g. `{ ...row, id }`) when it comes from a prototype.
 - Unchanged: every well-typed input, every resolved value, and the handling of wrong-typed but readable input.
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-lmdb/WOrm.html).
-
 ## Installation
 
 ### Using npm(ES6 module):
 ```alias
 npm i w-orm-lmdb
+```
+
+## 用法
+
+以下於本機建立 `./_db` 資料夾,免任何前置服務。實例之方法為 `select(find)`、`selectByPk(pk)`、`insert(data, option)`、`insertBulk(data)`、`save(data, option)`、`del(data)`、`delAll(find)`、`backup(fpTar, { compact })`、`close()`,並發出 `change`、`error` 事件。
+
+```js
+import WOrm from 'w-orm-lmdb'
+
+let wo = WOrm({ url: './_db', db: 'worm', cl: 'users' })
+
+console.log(await wo.insert([{ id: 'peter', value: 123 }, { id: 'rosemary', value: 456 }]))
+// => { n: 2, nInserted: 2, ok: 1 }
+console.log(await wo.selectByPk('peter'))
+// => { id: 'peter', value: 123 }
+console.log(await wo.select({ value: { $gt: 200 } }))
+// => [ { id: 'rosemary', value: 456 } ]
+console.log(await wo.save({ id: 'peter', value: 321 }))
+// => [ { n: 1, nInserted: 0, nModified: 1, ok: 1 } ]
+let r = await wo.backup('./_backup/users') //目標資料夾須不存在或為空
+console.log(r.ok)
+// => 1
+console.log(await wo.del([{ id: 'peter' }, { id: 'rosemary' }]))
+// => [ { n: 1, nDeleted: 1, ok: 1 }, { n: 1, nDeleted: 1, ok: 1 } ]
+
+await wo.close()
 ```
 
 #### Example for collection
@@ -506,3 +547,6 @@ test()
 // insert by returnList [ { n: 1, nInserted: 0, ok: 1 }, { n: 1, nInserted: 1, ok: 1 } ]
 // fresh by returnList [ 'id-new1' ]
 ```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-orm-lmdb/WOrm.html).

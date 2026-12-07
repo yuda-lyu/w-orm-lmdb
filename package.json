@@ -1,14 +1,15 @@
 {
   "name": "w-orm-lmdb",
-  "version": "1.0.105",
+  "version": "1.0.106",
+  "description": "以LMDB為後端之w-orm系列資料庫操作套件",
   "main": "dist/w-orm-lmdb.umd.js",
   "dependencies": {
     "lmdb": "^3.5.11",
     "mingo": "^7.2.7",
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -24,7 +25,14 @@
     "operator",
     "lmdb",
     "ORM",
-    "nodejs"
+    "nodejs",
+    "database",
+    "CRUD",
+    "key-value",
+    "backup",
+    "資料庫",
+    "內嵌資料庫",
+    "備份"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
