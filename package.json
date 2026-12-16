@@ -1,6 +1,6 @@
 {
   "name": "w-orm-lmdb",
-  "version": "1.0.115",
+  "version": "1.0.116",
   "description": "以LMDB為後端之w-orm系列資料庫操作套件",
   "main": "dist/w-orm-lmdb.umd.js",
   "dependencies": {

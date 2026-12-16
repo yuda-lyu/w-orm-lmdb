@@ -29,7 +29,7 @@
 ## 診斷輸出(R-DIAG-01)現況
 
 - 無自寫之診斷或遮罩模組(`src/getDiag.mjs` 已刪);`src/WOrmLmdb.mjs` 建構段宣告 `getDiag(opt, { secrets: getDiagSecrets({ paths }), patterns: ['fsPathTail', 'receivedTail'], codes: ['lmdb'], safeKeys: ['mode'] })`.
-- 語料 wire 案處置(`unit-diaglog` 之 `WIRE`,對 wsemi 1.9.36 語料 23 案全數登錄): 經真實站點重跑 detail 9(T01、T07、K01、K09、V02、E01、E07、P01、S07)、brief 1(C01)、reject 2(R01、T07);自身等價案 4(R07、R11、O01、O15);不適用 8(R02、R04、R12、A01、A07、A11、C14、U22,理由見該表註解).不適用之依據: `src/WOrmLmdb.mjs` 只引入 `getDiag` 與 `getDiagSecrets`(兩者皆不引入 `genDiagFunLog`)、宣告 `paths`/`codes:['lmdb']`/`safeKeys:['mode']`,無 `conns`、`types`.
+- 語料 wire 案處置(`unit-diaglog` 之 `WIRE`,對 wsemi 1.9.116 語料 24 案全數登錄(R28 於 2026-12-16 登錄)): 經真實站點重跑 detail 9(T01、T07、K01、K09、V02、E01、E07、P01、S07)、brief 1(C01)、reject 2(R01、T07);自身等價案 4(R07、R11、O01、O15);不適用 9(R02、R04、R12、A01、A07、A11、C14、U22、R28,理由見該表註解).不適用之依據: `src/WOrmLmdb.mjs` 只引入 `getDiag` 與 `getDiagSecrets`(兩者皆不引入 `genDiagFunLog`)、宣告 `paths`/`codes:['lmdb']`/`safeKeys:['mode']`,無 `conns`、`types`.R28(持有共用之連線資源之錯誤值)之依據: 下層 lmdb 為內嵌式、無網路連線,錯誤為一般 `Error`(寫入失敗另附 `commitError` 之 Promise),不持有 agent、socket、http2 之 Session、undici 分派器.
 - 診斷輸出站點 2 個(change、error 訂閱函數拋錯),`console.log`(stdout),預設 `label + { mode, errType[, errCode] }`;`logDetail: true` 為 `console.log(label, 遮罩拷貝)`;`funLog(label, safe, detail)` 取代 console.
 - 對外錯誤值(reject、建構時 throw、`'error'` 事件訊息、`save`/`del` 逐筆 `err`)之外來值經 `diag.err`/`diag.mask`(全部 catch 站點見帳本站點全集表,共 15 站,由 `unit-diagsite` 以原始碼掃描鎖定);本套件自身以固定詞彙組成之錯誤(`mkErr` 登記)原樣交出.只遮憑證,不遮儲存路徑(dspec Q3).
 - 回傳契約以修改前 HEAD(dfa8bb7)產生之固定預期值 `test/tools/diagGolden.json` 對照,不變.
