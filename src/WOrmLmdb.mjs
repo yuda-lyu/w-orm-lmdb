@@ -26,6 +26,10 @@ import chkOrmData from 'wsemi/src/chkOrmData.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
 import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
+import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
 
 
 /**
@@ -89,7 +93,7 @@ import isPathInside from 'wsemi/src/isPathInside.mjs'
  * opt.logDetail為true時輸出標籤加遮罩後之細節(console.log(標籤, 該訂閱函數所拋之值之遮罩拷貝)，含錯誤原文與堆疊，惟Error子類別只留類別名稱，Map、Set之內容照拷貝，二進位以長度標記，逾深度與節點上限者以標記字串代替)；
  * opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫console，detail為完整細節之遮罩拷貝(不改動原物件)。
  * 診斷輸出之儲存位置(opt.url、opt.db、opt.cl組成之路徑與其正規化、絕對路徑形式)與憑證(scheme://帳密@、Bearer、token=等鍵值對)於任何輸出管道(預設、logDetail、funLog)皆以***遮罩；對外之錯誤值(reject、建構時throw、error事件之訊息、逐筆結果之err)只遮憑證，不遮儲存路徑。
- * 外來值(lmdb、檔案系統與使用端回呼拋出者)交出前經wsemi之diag.err(逐筆err與事件訊息經diag.mask)；本套件自身以固定詞彙組成之錯誤(含回顯呼叫端自給之id者)原樣交出，不經遮罩。
+ * 外來值(lmdb、檔案系統與使用端回呼拋出者)交出前經wsemi之diag.err(逐筆err與事件訊息經diag.mask)；本套件自身以固定詞彙組成之錯誤(含回顯呼叫端自給之id者)原樣交出，不經遮罩；外來值取不到任何訊息(空訊息)而補上之固定詞彙unknown error亦屬本套件自身之詞彙，不經遮罩。
  * 選項於建構時取快照，型別不符者(logDetail非true、funLog非函數)忽略並用預設，與其他選項一致；兩選項只影響診斷輸出，各操作之resolve與reject內容、事件參數與時機皆不變。
  * 不在此範圍: 底層lmdb-js自身之輸出(其JS層console.error/warn，與原生層直寫stderr者；後者於紀錄無法解壓時會傾印該筆紀錄之位元組)，不經本套件之出口，無從攔截或遮罩，部署面應視該程序之stderr為敏感。
  *
@@ -219,9 +223,17 @@ function WOrmLmdb(opt = {}) {
         return ownErrs.has(err) ? err : diag.err(err)
     }
 
-    //outMsg, 逐筆結果之err欄位與error事件之訊息字串: 本套件自身之錯誤原樣, 其餘取訊息後經diag.mask
+    //msgUnknown, 錯誤值取不到任何訊息(空訊息: new Error('')、null、undefined、空字串、無訊息之物件)時之固定詞彙(R-ERRMSG-01), 與同系列套件同詞彙;
+    //本套件自身之詞彙, 不經diag.mask(固定字串經遮罩若恰含秘密子字串即被挖空而可反推, 如密碼恰為error時變成unknown ***; dspec診斷輸出與遮罩D3)
+    let msgUnknown = 'unknown error'
+
+    //outMsg, 逐筆結果之err欄位與error事件之訊息字串: 本套件自身之錯誤原樣, 其餘取訊息後經diag.mask;
+    //取不到任何訊息而補上之固定詞彙msgUnknown屬本套件自身之詞彙, 不經diag.mask(先於遮罩判定, 故非空訊息之外來值仍照常遮罩)
     let outMsg = (err) => {
-        let msg = getErrMsg(err)
+        let msg = getErrorMessage(err)
+        if (msg === '') {
+            return msgUnknown
+        }
         return ownErrs.has(err) ? msg : diag.mask(msg)
     }
 
@@ -381,13 +393,15 @@ function WOrmLmdb(opt = {}) {
         }
     }
 
-    //getErrMsg, 取錯誤訊息字串, 供逐筆結果之err欄位與error事件使用
+    //getErrMsg, 取錯誤訊息字串, 供逐筆結果之err欄位與error事件使用; 永不拋錯(R-ERRMSG-01):
+    //外來拋出之值可為任意值(無原型物件、message為非字串、message存取器拋錯者), 修改前以get(err, 'message')與String(err)取值會拋錯,
+    //於emitError內被攔下而error事件不發出(僅記'error handler threw'), 於逐筆與編碼失敗站點則以該TypeError取代原錯誤;
+    //改以wsemi getErrorMessage取值(任何輸入皆不拋錯, 回傳字串, 取不到訊息者回空字串), 保留本函數為薄包裝: 空字串者(new Error('')、null、undefined、空字串、無訊息之物件)一律為固定詞彙msgUnknown
+    //(unknown error, 與同系列套件一致, 不再沿用String(err)之'Error'、'null'、'undefined'), 故回傳值恆為非空字串; 本函數只供error事件之訊息(emitError)用,
+    //其值為已遮罩之錯誤值之訊息或本套件自身之固定詞彙, 不再經diag.mask; 逐筆err與編碼失敗之訊息後綴經outMsg(同規則, 非空訊息之外來值另經diag.mask)
     let getErrMsg = (err) => {
-        let m = get(err, 'message')
-        if (isestr(m)) {
-            return m
-        }
-        return String(err)
+        let msg = getErrorMessage(err)
+        return msg !== '' ? msg : msgUnknown
     }
 
     //getUnreadableMsg, 呼叫端給的值不可讀(經chkReadable判定或讀取拋錯)之固定詞彙(R-READABLE-01), 不含原例外文字與值; name為該輸入之名稱(data、option、option.<鍵>、pk等)
@@ -1722,11 +1736,13 @@ function WOrmLmdb(opt = {}) {
             }
 
             //dir, 目標之絕對路徑; 不得為本資料表自身之資料夾或其內(以實體路徑比對, 經符號連結或連接點之別名亦同):
-            //同一路徑(relative為空字串)或嚴格位於其內(wsemi之isPathInside, 按路徑分段判定, 其內名稱以..起首者亦在其內)
+            //同一路徑或位於其內(wsemi之isPathInside之includeSelf, 按路徑分段判定, 其內名稱以..起首者亦在其內; 帶\\?\長路徑前綴與不帶者視為同一處);
+            //fpTar已於入口檢核為非空且無NUL之字串; storage取自建構時之url/db/cl(含NUL者open()即拋ERR_INVALID_ARG_VALUE, 空字串者取預設值), 不含NUL且非空;
+            //二者經path.resolve後皆不觸及isPathInside對空字串與NUL之拒收(R-PATHIN-01)
             let dir = path.resolve(fpTar)
             let realSrc = realOf(path.resolve(storage))
             let realDir = realOf(dir)
-            if (path.relative(realSrc, realDir) === '' || isPathInside(realSrc, realDir)) {
+            if (isPathInside(realSrc, realDir, { includeSelf: true })) {
                 throw bad('can not backup by target inside the source table folder')
             }
 
@@ -1762,9 +1778,11 @@ function WOrmLmdb(opt = {}) {
                 if (fs.readdirSync(dir).some((v) => v !== path.basename(tmp))) {
                     throw bad('can not backup by target folder which is not empty')
                 }
+                //wsemi之檔案函數失敗時回傳{ error }而不拋錯(占用類錯誤已於其內有界重試), 以chkFsResult轉拋固定詞彙之錯誤(R-PATHIN-01規則3, 不吞錯):
+                //拋出後經下方catch清理, 並於整批性錯誤通道發出error事件後reject
                 let fpData = path.join(dir, 'data.mdb')
-                fs.renameSync(path.join(tmp, 'data.mdb'), fpData)
-                fs.rmSync(tmp, { recursive: true, force: true })
+                chkFsResult(fsRenameFileSafe(path.join(tmp, 'data.mdb'), fpData), 'failed to move data.mdb into the target folder')
+                chkFsResult(fsDeleteFolderSafe(tmp), 'failed to remove the temp folder of the backup')
                 tmp = null
 
                 return {

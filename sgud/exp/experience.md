@@ -73,7 +73,7 @@
 
 ## 檔案改名前之引用盤點須含被忽略之檔案與其他專案(2026-10-12)
 
-- Grep 工具(ripgrep)預設尊重 `.gitignore`,本 repo 之 `tmp/`、`CLAUDE*.md`、`_db*` 皆被忽略,故「Grep 查無引用」不能據以斷定無引用.盤點分三段: `git grep`(受追蹤者)、Bash `grep -rln` 限定於 `tmp/`、`CLAUDE*.md` 並排除 `_db*`(被忽略者)、Grep 工具搜 `C:\opensrc`(其他專案,另以 Bash 補查各專案之 `CLAUDE*.md`).
+- Grep 工具(ripgrep)預設尊重 `.gitignore`,本 repo 之 `tmp/`、`CLAUDE*.md`、`_db*` 皆被忽略,故「Grep 查無引用」不能據以斷定無引用.盤點分三段: `git grep`(受追蹤者)、Bash `grep -rln` 限定於 `tmp/`、`CLAUDE*.md` 並排除 `_db*`(被忽略者)、Grep 工具搜其他專案之根目錄(另以 Bash 補查各專案之 `CLAUDE*.md`).
 - 規格檔 `w-orm系列套件統一規格.md`(原名 `資料庫函數回傳定義計算.md`,2026-10-12 改名)被其他專案引用: w-orm-mdb 之 `CLAUDE.md:59` 寫其絕對路徑(該檔於 w-orm-mdb 被 gitignore,git diff 看不到),另有 w-orm-mdb 測試 10 檔、w-orm-reladb `test/api-suite.mjs`、w-serv-orm `test/unit-mapOrm.test.mjs`、w-data-collector 測試 3 檔之註解.2026-10-12 已依使用者指示全數改為新檔名.日後改名或搬移本檔,須同樣更新這些引用.
 - 跨專案改檔後以各專案之 `git diff --numstat` 確認只動預期之行;git 之「LF will be replaced by CRLF」提示於 `core.autocrlf=true` 且工作複本為 LF 時本即出現,以 `git ls-files --eol` 與同目錄未改檔比對,確認非本次修改所致.
 - 改名時若有派出之審查者正依舊路徑讀檔,於舊路徑暫放同內容副本,審查結束後刪除並回驗.
@@ -143,7 +143,7 @@
 
 ## 全系列字串 well-formed 審計(第 66 項 run01,2026-10-20,唯讀,未改任何程式)
 
-- 結論與數據在 `C:\opensrcOper\dnow\20261020172106\agent-out\run01-系列審計回應.md`;探針腳本與 NDJSON 在其 `run01-evidence/`(`probe/`+`out/`).重跑法: 把兩夾放回 repo `tmp/audit/probe` 與 `tmp/audit/out`,各後端以 `npm i <套件>@<版本> --prefix tmp/audit/<名>` 安裝已發布版,`node tmp/audit/probe/run.mjs <後端>`;`final-counts.mjs`/`check-claims.mjs`/`verify-refs.mjs` 為報告數字之唯一產生處.
+- 結論與數據在主控任務 20261020172106 之 `agent-out/run01-系列審計回應.md`;探針腳本與 NDJSON 在其 `run01-evidence/`(`probe/`+`out/`).重跑法: 把兩夾放回 repo `tmp/audit/probe` 與 `tmp/audit/out`,各後端以 `npm i <套件>@<版本> --prefix tmp/audit/<名>` 安裝已發布版,`node tmp/audit/probe/run.mjs <後端>`;`final-counts.mjs`/`check-claims.mjs`/`verify-refs.mjs` 為報告數字之唯一產生處.
 - **核心事實**: ①孤立代理**條件側**早已由 wsemi `cvOrmFind` 的 `chkStr` 全系列拒收(8 後端 0 缺口),建議書該項過時;②缺口在**寫入側**: lmdb 鍵 CESU-8 保真、**值**讀回為三個 U+FFFD;level 鍵 UTF-8(碰撞)值保真;mongodb/sqlite/pg/mdb 改寫為 U+FFFD;lowdb 全保真;③mssql(預設 CI_AS)與 mdb(Jet)**排序規則使良構字串 `'a'`、`'a'+emoji`、`'a'+U+FFFD` 相等**,良構檢核關不掉;④postgresql `opt.cl` 孤立代理落到 `t`+U+FFFD 表,`delAll` 清空它(`quoteTable` 走信任輸入路徑);⑤mongodb `new MongoClient(opt.url)` 在 `try` 外者 8 函數(`:394 :477 :718 :935 :1012 :1233 :1340 :1480`)無 error 事件.
 - **探測技巧**: 「方案模擬」=在公開 API 外包一層輸入檢核再重跑同一矩陣(`probe/guard.mjs`),可在不改套件下證明輸入側檢核足夠,並區分「僅 id」與「id+值」的殘餘格數;分類器須以「未包 guard 回報碰撞、包了歸零」自證非恆綠.
 - **環境雷**: ①Write 工具會把原始碼中的**成對** `\uD83D\uDE00`、`\uFFFD` 轉義字面展開成實際字元(孤立 `\uD800` 因無法編碼而保留轉義)——語意相同但讀檔時易誤判;②npm 12 預設擋 install script,`sqlite3` 需 `node node_modules/prebuild-install/bin.js -r napi`(cwd 為 sqlite3 夾,用 quiet-run `--cwd`);③w-orm-mdb 的 `connMDB.exe` 由 `process.cwd()` 起算找(`src/` 或 `node_modules/w-orm-mdb/src/`),腳本須以含 `node_modules/w-orm-mdb` 之夾為 cwd;④Git Bash 對 `docker exec … /opt/...` 會把路徑翻成 `C:/Program Files/Git/opt/...`,須 `MSYS_NO_PATHCONV=1`;⑤動態 `import()` 在 Windows 須傳 `pathToFileURL(p).href`;⑥Bash 工具禁 `sleep N` 串後續指令,等背景工作用 `run_in_background` 與完成通知.
@@ -233,3 +233,27 @@
 - **lmdb 之 `ifNoExists`/`put` 以 `v.id` 為鍵、以 `v` 為值**: `procPk` 之後之複本其 `id` 必為自有可列舉(補值用 `defineProperty` 之資料屬性),故其後 `getWellFormedMsg`、`client.ifNoExists(v.id…)`、`save` 之 `getValue(v.id…)` 等站點不需逐一再判.
 - **測試以 `select` 取庫內之列,不排序依賴**: 本庫無「直讀庫檔」之便(lmdb 為二進位),各案先 `seed` 後以快照(JSON 字串排序)比對「既有列原封不動、恰多一列」;新增列以「不在快照內者」辨認,不依賴 `select` 之回傳順序;每案全新資料夾、`afterEach` 關閉實例(Windows 下實例未關則資料夾無法刪).
 - **變異腳本再次重寫**(第四份,`tmp/olm569/mutate.mjs`,結構同前: 副本 src + 副本 test、`from` 恰一次、對照組全綠): 已列於 `sgud/feedback/feedback.md`,建議抽提為共用變異執行器.
+
+## 第 1207 項(lm1207,2026-12-17): 錯誤訊息取值、`backup` 之改名與刪除、路徑內外判定之經驗
+
+- **審計所附之重現式不一定重現,真缺陷要從接縫找**: 審計之 `save(Object.create({ get bad() { throw Object.create(null) } }))` 實跑回 `[]`(自有存取器拋錯由 R-READABLE-01 轉為固定詞彙),重現不了 LM7;真正會拋出無原型物件之處是外來接縫——msgpackr 之解碼(替換 `Unpackr.prototype.decode`)與編碼(`addExtension` 登記 `write()` 拋錯之類別),測試 `unit-errmsg` 依 `unit-diagerr` 之同一接縫做.
+- **整批性讀取站點對已撤銷之 Proxy 之訊息為 `***`,不是取不到之固定詞彙**: `diag.err` 對無從檢查之值交出遮罩後之 `Error`(訊息 `***`),`emitError` 之事件訊息與 reject 同源(R-DIAG-01 規則 5);逐筆與編碼站點之訊息才取自拋出值本身.測試於同一格需兩個期望值(`msg` 與 `msgWhole`).
+- **同系列套件之後備訊息為 `unknown error`**: 取不到訊息者不回空字串;開工前先讀同系列(level、lowdb、postgresql、mongodb)之同名函數,對齊其固定詞彙與「`'error'` 事件恰一次、reject 值不變」之規則(其帳本 R-WRITE-ERR-01 規則 6),可省一輪改寫.
+- **catch 內與前值相同之賦值是等價變異**: `m = ''` 於 `catch` 內而 `m` 此時本就是 `''`,`catch-clear` 變異必存活;改寫為不賦值並於 catch 內寫註解(eslint `no-empty` 允許帶註解之空區塊),變異集中不再有等價者.
+- **Windows 上 `fs.renameSync` 對既存目標靜默覆寫**(HEAD 實測,舊帳本 R-BACKUP-01 已知限制 ⑥ 寫成「不覆寫」是錯的);wsemi `fsRenameFileSafe` 預設 `overwrite:false`,故由 `backup` 改用後行為改變為「他處先建了 `data.mdb` 則 reject 且保留該檔」(列〈破壞性變更紀錄〉).`fsRenameFileSafe` 要求來源為既存之一般檔、遇 EPERM/EBUSY/EACCES 有界重試;`fsDeleteFolderSafe` 對非資料夾回 `{ error }`(暫存夾被換成一般檔案時由「靜默刪除」變為 reject).兩者皆回 `{ error }` 而不拋錯,須經 `chkFsResult(r, <固定訊息>)`(R-PATHIN-01 規則 3).
+- **真實失敗案之寫法**(不用替身回 `{ error }`): 包 `fs.readdirSync`、`fs.renameSync` 之鉤子先呼叫原函數、於「移入前再檢查」之後、移入之前於目標內建立 `data.mdb`、或移除暫存夾內之 `data.mdb`、或把暫存子資料夾換成一般檔案;皆為真實檔案系統之狀態,非注入之錯誤物件.
+- **LM15 之單呼叫形式不等價**: `path.relative(a, b) === '' || isPathInside(a, b)` 與 `isPathInside(a, b, { includeSelf: true })` 於 win32 之 16,853 對窮舉有 252 處不同,全為一側帶 `\\?\`(或 `//?/`)前綴、另一側不帶(舊 false、新 true,反向從無);posix 2,100 對 0 處不同.依任務停止條件不改碼、列出差異請裁示(R-PATHIN-01).窮舉比對之腳本寫在 `./tmp/`,結案已清.
+- **`mutcheck --custom` 之 `from`/`to` 為純文字替換**: 多行文字以 `\n` 寫入 JSON;`to` 之首列若以 `(` 起首而前一行無分號會被 ASI 併入前一敘述,導致「為了錯的原因被殺」,須加前導 `;`,並以 `--test-files` 限定測試檔(否則基準為全套).
+- **外審之複本須於文件與測試定稿後再複製**: 本項之外審複本先於 `state.md`、帳本之案數同步前複製,外審回報之 1 則(`state.md` 仍寫舊案數 104、4223)為複本過期之假陽性;逐則核對時以現行工作樹為準,並先比對複本與工作樹之差異再下結論.另外審提出之真問題多在「對外文字之絕對措辭」: README 之「never overwritten」(wsemi 之檢查與改名之間仍有空窗)、「Error 訊息不變」(外層訊息為空而帶 `cause` 者改取 `cause`)、「原錯誤保留」(已撤銷之 Proxy 於整批性站點為 `***`),寫破壞性變更之說明時先對每個全稱詞(never、unchanged、kept)各找一個反例.
+- **`getErrorMessage` 之 `cause` 分支**: 外層訊息為空字串(或無 `message`)而帶 `cause` 者,`Error` 與非 `Error` 物件皆然(lm1207b 外審後實測 `{ message: '', cause: Error('inner') }`、`{ cause: Error('inner') }` 皆為 `inner`),wsemi 一律取 `cause` 之訊息(不論 `useCause`);`AggregateError` 無訊息者 `getErrorMessage` 為空字串(lm1207 經 `String(err)` 後備而為 `AggregateError`,lm1207b 起一律 `unknown error`,實測).換用 wsemi 函數取代自寫取值時,把它所有「額外分支」(cause、aggregate、JSON、ISO)逐一探測並列入新舊對照表,不只探測自己想到之輸入.
+
+## 第 1207 項補輪(lm1207b,2026-12-17): 固定詞彙不經遮罩、以原始碼變體重現無公開介面之缺陷、單次 `includeSelf` 之實際差異
+
+- **公開介面重現不了之缺陷,以「原始碼變體」取得真紅燈**: 「固定詞彙 `unknown error` 不得經 `diag.mask`」於本套件無法經公開 API 重現——lmdb 只宣告 `getDiagSecrets({ paths })`,路徑進 `detail` 而不進對外之 `reject` 清單,`diag.mask('unknown error')` 於任何公開組態皆為原樣(實測儲存路徑為 `error`、`unknown`、`unknown error` 等八種皆然).測試於 `before` 讀真實之 `src/WOrmLmdb.mjs` 文字,**恰一處**替換 `import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'`(斷言出現次數為 1,使 import 行改動時測試即紅而非靜默失效)為同夾之包裝(以 `globalThis` 上之測試密碼補 `password`),連同 `reqMingo.js` 寫入 `test/_tmp/<案名>/variant/` 後動態匯入;其餘程式碼逐字相同,故測的是真程式碼之行為.同法可用於其他「依賴未宣告之設定才會顯現」之缺陷;須同時有「訊息含密碼者仍被遮」之案,證明變體之遮罩確實生效(否則「不遮」案可能因遮罩根本沒啟用而假綠).
+- **「修前判外」之說法須逐類實測,不照抄任務書**: 任務書寫「同一路徑與子路徑〔帶 `\\?\` 前綴者〕修前判外、修後判內」;以 13 組代表對實測(`probe-prefix`),**子項與 `..foo` 子項兩式皆為內,差異只在同一路徑**(舊式 `path.relative(a, b) === ''` 因前綴使 `path.relative` 非空而落空、`isPathInside` 嚴格版又不含自身;新式 `includeSelf` 先去前綴再比).故紅燈案只有「同一路徑」一格,子項與下層、上層作為兩式皆同之邊界對照釘住,並於報告更正該措辭.
+- **使前綴留到判定之時的條件**: `realOf` 用 `fs.realpathSync.native`,其結果不帶 `\\?\`;只有解開失敗之後備路徑(原樣 `path.resolve`)才可能帶前綴,故測試注入 `fs.realpathSync.native` 拋 `EPERM` 方能到達;lmdb 不接受帶 `\\?\` 之 `url`,故只有目標側可帶前綴;帶前綴而位於資料表外之目標其後於 lmdb 複製階段失敗(R-PATHIN-01 已知限制 ②),故「判為外」之案改用上層資料夾(因目標非空被另一道檢查拒收).
+- **同一實例上連續兩次 `chkIn`,`error` 事件累加**: 每次 `backup` reject 皆發一次 `error` 事件,同一實例記錄於同一陣列,第二次斷言之「恰一次」會看到兩次;迴圈內每個目標各用一個 `withSrc` 實例.
+- **取得「修前」之紅燈**: 將上一輪定稿之 `src`、`test`、`package.json` 複製到 `./tmp/<案名>/base/`,再以新測試覆蓋其測試檔,以 `quiet-run --cwd <副本>` 搭本庫之 mocha 執行(`node` 由副本向上解析 `node_modules` 即得本庫者,無須目錄連結);紅燈數以失敗清單逐組計數核對(本輪 64 = 取不到訊息者 40 + `cause` 亦無訊息者 8 + 變體組 15 + `\\?\` 同一路徑 1),不只看總數.
+- **`getErrorMessage` 之「取不到訊息」比預期廣**: `new Error('')`、`null`、`undefined`、`''`、`{ message: '' }`、`AggregateError([new Error('a')])`(成員有訊息但自身無,仍為空字串)、`Error('', { cause: Error('') })` 皆回空字串;`Error('', { cause: Error('inner') })` 為 `inner`;`AggregateError([], 'agg')` 為 `agg`;`' '` 為 `' '`(非空,不補固定詞彙);`[]` 為 `'[]'`.「一律固定詞彙」之規則因此涵蓋這些,測試須逐一列入而非只測 `Error('')`.
+- **外審(lm1207b,`oc-deepseek`)2 則皆為「全稱敘述之反例」與「過期數字」**: ① README 與帳本寫「外層訊息為空而帶 `cause` 之 `Error` 取 `cause`」,實則 wsemi 之條件不限 `Error`(非 `Error` 物件亦然),已補 2 種拋出值 16 案並更正規則 1、2、已知限制 ④、破壞性變更紀錄;教訓: 探測 wsemi 函數之「額外分支」時,不只以自己見過之型別(`Error`)探測,對每個分支再以「非 `Error` 物件、無 `message`、巢狀」各測一次(`probe-cause2`); ② 帳本 R-BACKUP-01 之「測試」行仍寫 63 案、內外判定 31、字串良構 2,而同輪已增 5 案: 每次增減案數後,以 Grep 對**該檔全文**搜舊數字(`63 案`、`31`、`字串良構 2`),不只更新自己記得的那幾行.
+- **Edit 工具之 `old_string` 開頭縮排可少於實際縮排**(自該行中途起比對仍可匹配),但取代後縮排以原檔為準;改動後仍以 Read 或 Grep 回看縮排,勿因「匹配成功」即信其位置無誤.

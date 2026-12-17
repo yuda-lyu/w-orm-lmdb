@@ -967,8 +967,8 @@ describe('readable', function() {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
             //呼叫端給的值(12個站點、16次呼叫): isestr 4(opt.url、db、cl、selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、iseobj與isearr各4(data四入口)、isobj 1(procPk之元素)
-            //內部值(14次呼叫): isestr 3(getErrMsg之訊息、pkConflict 2處)、iseobj 4(資料庫列)、isobj 1(mkMatch之資料庫列)、isarr 6(快取、結果、複製後之data 4處)
-            assert.deepStrictEqual(got, { isestr: 7, isbol: 3, iseobj: 8, isearr: 4, isobj: 2, isarr: 6 })
+            //內部值(13次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 1(mkMatch之資料庫列)、isarr 6(快取、結果、複製後之data 4處)
+            assert.deepStrictEqual(got, { isestr: 6, isbol: 3, iseobj: 8, isearr: 4, isobj: 2, isarr: 6 })
         })
 
         it('chkReadable is imported from wsemi and called only at the classified sites (R1: after the judge function returned false)', function() {

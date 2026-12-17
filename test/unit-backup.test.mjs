@@ -17,6 +17,10 @@ describe('backup', function() {
     //msgOf, 取reject值之訊息
     let msgOf = (err) => (err instanceof Error ? err.message : String(err))
 
+    //移入data.mdb與移除暫存子資料夾失敗之reject訊息(wsemi檔案函數之失敗以chkFsResult轉為固定詞彙, R-PATHIN-01規則3; 不帶路徑與原錯誤之文字)
+    let MSG_MOVE = 'can not backup, failed to move data.mdb into the target folder'
+    let MSG_RM = 'can not backup, failed to remove the temp folder of the backup'
+
     let seq = 0
 
     //mkWo, 建立來源資料表之實例(每案獨立資料夾)
@@ -550,7 +554,7 @@ describe('backup', function() {
 
     describe('目標在來源資料表資料夾內外之判定', function() {
         //依據: backup之JSDoc與README(Consistent backup之Target)[目標不得為本資料表自身之資料夾或其內, 以實體路徑比對, 其內名稱以..起首之資料夾亦屬其內]、
-        //帳本R-BACKUP-01規則2: 同一路徑(path.relative為空字串)或嚴格位於其內(wsemi之isPathInside, 按路徑分段判定)判為內, 其餘判為外
+        //帳本R-BACKUP-01規則2、R-PATHIN-01規則1: 同一路徑或位於其內(單次wsemi之isPathInside(來源, 目標, { includeSelf: true }), 按路徑分段判定)判為內, 其餘判為外
         let msgIn = 'can not backup by target inside the source table folder'
         let isWin = process.platform === 'win32'
 
@@ -726,6 +730,66 @@ describe('backup', function() {
             })
         })
 
+        //帳本R-PATHIN-01規則1(lm1207b): 內外判定為單次isPathInside(..., { includeSelf: true }), 取代舊式(path.relative為空字串 || isPathInside);
+        //二式於win32之差異(窮舉16,853對、252處): 全為「一側帶\\?\長路徑前綴、另一側不帶」之同一路徑(舊式判為外, 新式判為內; 子項兩式皆判為內);
+        //此情形僅於實體路徑解開失敗而以原路徑比對時可達(解開成功者兩側皆為不帶前綴之寫法), 故以注入fs.realpathSync.native失敗重現; 目標側帶前綴(來源側由建構之url決定, lmdb不接受帶前綴之url)
+        it('判為內: 實體路徑解開失敗時, 目標帶\\\\?\\前綴之基準夾本身(同一路徑; 修前判為外而因目標非空才被另一道檢查拒收)', async function() {
+            if (!isWin) {
+                this.skip()
+            }
+            await withSrc(async(c) => {
+                let orig = fs.realpathSync.native
+                fs.realpathSync.native = () => {
+                    throw Object.assign(new Error('injected realpath failure'), { code: 'EPERM' })
+                }
+                try {
+                    await chkIn(c, `\\\\?\\${path.resolve(c.storage)}`)
+                }
+                finally {
+                    fs.realpathSync.native = orig
+                }
+            })
+        })
+
+        it('判為內: 實體路徑解開失敗時, 目標帶\\\\?\\前綴之子項與其下層(新舊式皆判為內之邊界對照)', async function() {
+            if (!isWin) {
+                this.skip()
+            }
+            for (let sub of ['sub', '..foo\\day1']) {
+                await withSrc(async(c) => {
+                    let orig = fs.realpathSync.native
+                    fs.realpathSync.native = () => {
+                        throw Object.assign(new Error('injected realpath failure'), { code: 'EPERM' })
+                    }
+                    try {
+                        await chkIn(c, `\\\\?\\${path.resolve(c.storage)}\\${sub}`)
+                    }
+                    finally {
+                        fs.realpathSync.native = orig
+                    }
+                })
+            }
+        })
+
+        //帶前綴之資料表外目標其後由lmdb之複製失敗(已知限制, R-PATHIN-01), 故判為外之邊界對照只取「因目標非空而被另一道檢查拒收」之上層
+        it('判為外: 實體路徑解開失敗時, 目標帶\\\\?\\前綴之上層(新舊式皆判為外之邊界對照, 因目標非空而拒收)', async function() {
+            if (!isWin) {
+                this.skip()
+            }
+            await withSrc(async(c) => {
+                let orig = fs.realpathSync.native
+                fs.realpathSync.native = () => {
+                    throw Object.assign(new Error('injected realpath failure'), { code: 'EPERM' })
+                }
+                try {
+                    await assert.rejects(() => c.wo.backup(`\\\\?\\${path.resolve(c.storage, '..')}`), (err) => msgOf(err) === 'can not backup by target folder which is not empty')
+                }
+                finally {
+                    fs.realpathSync.native = orig
+                }
+            })
+        })
+
         //Windows之別名寫法: [名稱, 由欲指向之資料夾fd與本案夾具base組出{ p: 指向fd之路徑, clean: 清除函數 }, 本機取不到者回null]
         //指回本機之UNC寫法為README記載之使用限制, 不列
         let aliases = [
@@ -855,7 +919,7 @@ describe('backup', function() {
                 }
                 fs.renameSync = orig
                 assert.strict.ok(rej instanceof Error)
-                assert.strict.equal(rej.message, 'can not backup, injected rename failure')
+                assert.strict.equal(rej.message, MSG_MOVE)
                 assert.strict.equal(fs.existsSync(path.join(top, 'up')), false, 'created folders should be removed')
                 assert.strict.deepStrictEqual(evs, [{ t: 'error', mode: 'backup', data: null, err: rej.message }])
 
@@ -866,7 +930,7 @@ describe('backup', function() {
                     fs.writeFileSync(path.join(topB, 'sibling.txt'), 'keep')
                     throw new Error('injected rename failure')
                 }
-                await assert.rejects(() => wo.backup(t1b), (err) => msgOf(err) === 'can not backup, injected rename failure')
+                await assert.rejects(() => wo.backup(t1b), (err) => msgOf(err) === MSG_MOVE)
                 fs.renameSync = orig
                 assert.strict.equal(fs.readFileSync(path.join(topB, 'sibling.txt'), 'utf8'), 'keep', 'content created by others must survive the cleanup')
                 assert.strict.deepStrictEqual(fs.readdirSync(topB), ['sibling.txt'], 'the target folder created by this call and its temp folder are removed')
@@ -877,7 +941,7 @@ describe('backup', function() {
                 fs.renameSync = () => {
                     throw new Error('injected rename failure')
                 }
-                await assert.rejects(() => wo.backup(t2), (err) => msgOf(err) === 'can not backup, injected rename failure')
+                await assert.rejects(() => wo.backup(t2), (err) => msgOf(err) === MSG_MOVE)
                 fs.renameSync = orig
                 assert.strict.deepStrictEqual(fs.readdirSync(t2), [])
 
@@ -888,6 +952,118 @@ describe('backup', function() {
             }
             finally {
                 fs.renameSync = orig
+                await wo.close()
+            }
+        })
+
+        //以下三案為wsemi檔案函數(fsRenameFileSafe、fsDeleteFolderSafe)之真實失敗(檔案系統狀態改變, 非注入拋錯): 其失敗回傳{ error }而不拋錯, 須經chkFsResult轉拋而不被吞掉(R-PATHIN-01規則3);
+        //以包裝fs.readdirSync(移入前之再檢查)或fs.renameSync(移入)為時序鉤子, 呼叫原函數後才改變檔案系統, 令狀態於再檢查之後、檔案函數之前改變
+        it('移入前他處於目標內建立了data.mdb(真實之已存在目標): reject(不覆蓋), 該檔案原樣保留, 暫存子資料夾移除, error事件恰一次', async function() {
+            let wo = mkWo()
+            let origReaddir = fs.readdirSync
+            try {
+                await wo.insertBulk(sample(10))
+                let evs = observe(wo)
+                let t = tdir('race-data')
+                fs.readdirSync = (p, o) => {
+                    let r = origReaddir(p, o)
+                    if (path.resolve(String(p)) === path.resolve(t)) {
+                        //再檢查(目標內除暫存夾外別無他物)已通過後, 於移入前之空窗他處建立data.mdb
+                        fs.writeFileSync(path.join(t, 'data.mdb'), 'by others')
+                    }
+                    return r
+                }
+                let rej = null
+                try {
+                    await wo.backup(t)
+                }
+                catch (err) {
+                    rej = err
+                }
+                fs.readdirSync = origReaddir
+                assert.strict.ok(rej instanceof Error, 'moving onto an existing data.mdb must reject, not overwrite it')
+                assert.strict.equal(rej.message, MSG_MOVE)
+                assert.strict.equal(fs.readFileSync(path.join(t, 'data.mdb'), 'utf8'), 'by others', 'content created by others must survive')
+                assert.strict.deepStrictEqual(fs.readdirSync(t), ['data.mdb'], 'the temp folder of the backup is removed')
+                assert.strict.deepStrictEqual(evs, [{ t: 'error', mode: 'backup', data: null, err: MSG_MOVE }])
+            }
+            finally {
+                fs.readdirSync = origReaddir
+                await wo.close()
+            }
+        })
+
+        it('移入時暫存夾內之data.mdb已不存在(被他處移走): reject, 本次建立之目標與暫存子資料夾皆移除, error事件恰一次', async function() {
+            let wo = mkWo()
+            let origReaddir = fs.readdirSync
+            try {
+                await wo.insertBulk(sample(10))
+                let evs = observe(wo)
+                let t = tdir('race-src')
+                fs.readdirSync = (p, o) => {
+                    let r = origReaddir(p, o)
+                    if (path.resolve(String(p)) === path.resolve(t)) {
+                        //再檢查已通過後, 暫存夾內之data.mdb被他處移走
+                        for (let v of r) {
+                            fs.rmSync(path.join(t, v, 'data.mdb'))
+                        }
+                    }
+                    return r
+                }
+                let rej = null
+                try {
+                    await wo.backup(t)
+                }
+                catch (err) {
+                    rej = err
+                }
+                fs.readdirSync = origReaddir
+                assert.strict.ok(rej instanceof Error, 'moving a missing data.mdb must reject')
+                assert.strict.equal(rej.message, MSG_MOVE)
+                assert.strict.equal(fs.existsSync(t), false, 'folders created by this call should be removed')
+                assert.strict.deepStrictEqual(evs, [{ t: 'error', mode: 'backup', data: null, err: MSG_MOVE }])
+            }
+            finally {
+                fs.readdirSync = origReaddir
+                await wo.close()
+            }
+        })
+
+        it('移入後暫存子資料夾被他處換成一般檔案(真實之檔案系統狀態), 移除暫存子資料夾失敗: reject, error事件恰一次', async function() {
+            let wo = mkWo()
+            let origRename = fs.renameSync
+            try {
+                await wo.insertBulk(sample(10))
+                let evs = observe(wo)
+                let t = tdir('swap-tmp')
+                let tmpSwap = null
+                fs.renameSync = (a, b) => {
+                    origRename(a, b)
+                    //移入完成後, 暫存子資料夾(已空)被換成同名之一般檔案: fsDeleteFolderSafe只刪實體資料夾, 其餘回傳error
+                    let tmp = path.dirname(String(a))
+                    fs.rmdirSync(tmp)
+                    fs.writeFileSync(tmp, 'not a folder')
+                    tmpSwap = tmp
+                }
+                let rej = null
+                try {
+                    await wo.backup(t)
+                }
+                catch (err) {
+                    rej = err
+                }
+                fs.renameSync = origRename
+                assert.strict.ok(rej instanceof Error, 'a failed removal of the temp folder must reject, not be swallowed')
+                assert.strict.equal(rej.message, MSG_RM)
+                assert.strict.deepStrictEqual(evs, [{ t: 'error', mode: 'backup', data: null, err: MSG_RM }])
+                //失敗後之盡力清理(與修改前相同)移除本次所命名之暫存路徑(名稱含程序編號、時間、序號與亂數, 為本次呼叫專有), 其下已換成之一般檔案亦隨之移除;
+                //已移入目標之完整data.mdb保留(README: On an error the temporary sub-folder is removed)
+                assert.strict.ok(tmpSwap !== null, 'the swap hook must have run')
+                assert.strict.equal(fs.existsSync(tmpSwap), false, 'the call-owned temp path is cleaned up on failure')
+                assert.strict.ok(fs.statSync(path.join(t, 'data.mdb')).isFile(), 'the data.mdb already moved into the target is kept')
+            }
+            finally {
+                fs.renameSync = origRename
                 await wo.close()
             }
         })
@@ -1023,6 +1199,39 @@ describe('backup', function() {
             }
             finally {
                 await wo.close()
+            }
+        })
+
+        //帳本R-PATHIN-01規則1(lm1207b): 內外判定為單次isPathInside(..., { includeSelf: true }), 該函數對空字串與含NUL之路徑一律回false(兩側相同時亦然, 與舊式之path.relative為空字串不同);
+        //此二輸入於backup入口即被擋(fpTar經chkOrmStr, 儲存位址含NUL者建構時即拋錯, 空字串者建構時取預設值), 不會走到內外判定: 以未呼叫實體路徑解開(realOf為內外判定之第一步)證明
+        it('fpTar為空字串或含NUL: 於內外判定之前即被擋(未解開實體路徑), isPathInside對空字串與NUL之拒收不會觸及', async function() {
+            let wo = mkWo()
+            let orig = fs.realpathSync.native
+            let calls = 0
+            fs.realpathSync.native = (...args) => {
+                calls++
+                return orig(...args)
+            }
+            try {
+                for (let arg of ['', `${root}/nul\u0000x`, `${root}/\u0000`]) {
+                    await assert.rejects(() => wo.backup(arg), (err) => /^invalid fpTar: (string is empty|string contains NUL)$/.test(msgOf(err)), JSON.stringify(arg))
+                }
+                assert.strict.equal(calls, 0, 'fs.realpathSync.native is the first step of the inside check; it must not be reached')
+            }
+            finally {
+                fs.realpathSync.native = orig
+                await wo.close()
+            }
+        })
+
+        it('儲存位址(url、db、cl)含NUL: 建構時即拋錯, 含NUL之資料表資料夾不會走到內外判定', function() {
+            seq++
+            for (let opt of [
+                { url: `${root}/nulUrl${seq}\u0000x`, db: 'worm', cl: 't' },
+                { url: `${root}/nulDb${seq}`, db: 'w\u0000x', cl: 't' },
+                { url: `${root}/nulCl${seq}`, db: 'worm', cl: 't\u0000x' },
+            ]) {
+                assert.throws(() => WOrm(opt), (err) => err.code === 'ERR_INVALID_ARG_VALUE', JSON.stringify(opt))
             }
         })
 
