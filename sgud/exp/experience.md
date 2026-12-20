@@ -115,7 +115,7 @@
 - 做法: 形狀目錄(`tmp/wl-audit/shapes.mjs`,191 形狀)× 7 後端真實實例,每形狀跑 `select` 與 `delAll`,delAll 後 `delAll()`+`insert(種子)` 還原並回驗;矩陣由 `matrix.mjs` 自動產生.mongodb、postgresql 用自建容器(埠 9061、9062,`--rm`),mdb 用真實 Jet.結論與方案見主控 `agent-out/run01-審計與方案.md`.
 - 結論要點(重跑前勿當定論): lmdb/level/lowdb 對非條件物件、`$and:[]`、`$and:[{}]`、`$or:[{}]`、`$nin:[]`、函數值、Symbol 鍵、不可列舉鍵、自有 `__proto__` 鍵皆靜默放行,delAll 可刪光全表(各 26 形狀);mongodb 17;reladb 12;mdb 11;pg 0.原因分兩類: `iseobj(find)` 為假即走「全部」分支(`WOrmLmdb.mjs:323、:1072`);mingo 以 `Object.keys` 只讀自有可列舉字串鍵(`mingo/cjs/query.js:52`)而 mongodb 之 BSON 預設略過函數與 Symbol 值(`bson/lib/bson.cjs:4292`),條件被丟棄卻不報錯.
 - 探測 mdb 的陷阱: (1) `src/jet.mjs` 以 `path.resolve()` 找 `connMDB.exe`,故 cwd 須含 `src/connMDB.exe`——複製 exe 至 `tmp/` 暫存夾並以其為 cwd,勿在 mdb repo 內跑;(2) 對主鍵欄送大 `$in`(7 萬元素)會令 `castPkFind` 對 Jet 逐元素發查詢(約 1.6 ms/元素),並在 exe 旁產生等量 `_<id>_q<k>.jsonl` 暫存檔(曾 12 萬餘個),探測規模類形狀對 mdb 要排除或先量成本;(3) 背景指令用 `( … ) &` 包子殼會被工具視為已完成而中止子行程,長探測直接以 `run_in_background` 跑單一指令;(4) 兩個探測行程同時操作同一 mdb 副本會互擾,啟動前先以 PowerShell `Get-CimInstance Win32_Process` 查是否有舊行程.
-- 其他: (a) shell `node -e "…"` 內帶反引號或 `$` 的替換字串會被 shell 展開(報告草稿因此出現錯字),改用 Edit 工具;(b) 呼叫 node 時路徑須用 `C:/…`,不可用 Git Bash 的 `/c/…`(全域 §7.3);(c) 子代理盤點需抽查: 其稱「w-runqws 的 `delAll(null)` 現況為全表」對 mongodb 不成立(driver 現況即 reject),以探測結果核對後更正.
+- 其他: (a) shell `node -e "…"` 內帶反引號或 `$` 的替換字串會被 shell 展開(報告草稿因此出現錯字),改用 Edit 工具;(b) 呼叫 node 時路徑須用 `C:/…`,不可用 Git Bash 的 `/c/…`(全域 §7.3);(c) 子代理盤點需抽查: 其稱「w-runq-ws 的 `delAll(null)` 現況為全表」對 mongodb 不成立(driver 現況即 reject),以探測結果核對後更正.
 
 ## 條件(find)白名單接線(第 33 項批 1)之實作與外審經驗(2026-10-17)
 
