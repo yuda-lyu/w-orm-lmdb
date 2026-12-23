@@ -422,6 +422,54 @@ describe('pk own enumerable only', function() {
             })
         }
 
+        //save更新既有列: 比對、合併、寫入只用自有可列舉欄位, 原型上之欄位不存入亦不影響內容相同之判定(R-SAVE-01)
+        let upds = [
+            { name: 'merge, own field changed', a: 2, opt: undefined, nModified: 1 },
+            { name: 'merge, own fields same as stored', a: 1, opt: undefined, nModified: 0 },
+            { name: 'merge: false, own fields same as stored', a: 1, opt: { merge: false }, nModified: 0 },
+            { name: 'merge: false, own field changed', a: 2, opt: { merge: false }, nModified: 1 },
+        ]
+        for (let c of upds) {
+            it(`save on an existing row: inherited enumerable field is not stored nor compared (${c.name})`, async function() {
+                let t = mk()
+                let k = uniq()
+                await t.wo.insert({ id: `g-${k}`, a: 1 })
+                class Row {
+                    constructor() {
+                        this.id = `g-${k}`
+                        this.a = c.a
+                    }
+                }
+                Row.prototype.ghost = `G-${k}`
+                let r = await t.wo.save([new Row()], c.opt)
+                assert.deepStrictEqual(r, [{ n: 1, nInserted: 0, nModified: c.nModified, ok: 1 }])
+                assert.deepStrictEqual(await t.wo.select(), [{ id: `g-${k}`, a: c.a }])
+            })
+        }
+
+        //原型上有toJSON者: 編碼器對類別實例會改存toJSON之結果, save不論插入或更新皆存自有欄位, 同一輸入再存一次為內容相同
+        for (let opt of [undefined, { merge: false }]) {
+            it(`save: own fields are stored for an instance with toJSON on its prototype, on insert and on update (${JSON.stringify(opt)})`, async function() {
+                let t = mk()
+                let k = uniq()
+                class Row {
+                    constructor(a) {
+                        this.id = `j-${k}`
+                        this.a = a
+                    }
+
+                    toJSON() {
+                        return { id: this.id, text: `json-${k}` }
+                    }
+                }
+                assert.deepStrictEqual(await t.wo.save(new Row(1), opt), [{ n: 1, nInserted: 1, nModified: 0, ok: 1 }])
+                assert.deepStrictEqual(await t.wo.select(), [{ id: `j-${k}`, a: 1 }])
+                assert.deepStrictEqual(await t.wo.save(new Row(1), opt), [{ n: 1, nInserted: 0, nModified: 0, ok: 1 }])
+                assert.deepStrictEqual(await t.wo.save(new Row(2), opt), [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }])
+                assert.deepStrictEqual(await t.wo.select(), [{ id: `j-${k}`, a: 2 }])
+            })
+        }
+
         //對照(既有契約不變): 單一物件而全部鍵皆在原型上(無任何自有可列舉鍵)者為輸入無效(wsemi iseobj為false), 不寫入、不發事件
         it('a bare object whose keys are all inherited is invalid input (early return, nothing written)', async function() {
             let t = mk()

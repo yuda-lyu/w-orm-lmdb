@@ -158,3 +158,70 @@ describe('multiinstance', function() {
     })
 
 })
+
+
+//delAll之判定與刪除於同一寫交易內完成(R-DELALL-01): 呼叫後他人先改動者以刪除當下為準
+//delAll之預讀於呼叫當下同步完成, 緊接之裸lmdb同步寫入(putSync、removeSync)必落在預讀與刪除之間, 不靠時序
+describe('multiinstance delAll judged when deleting', function() {
+    let url = './test/_tmp/multiinstance-delall'
+    let seq = 0
+
+    before(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    after(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    //withRaw, 每案獨立之資料表(a、b、c三列皆為st:'old')與同一程序另一次open之裸lmdb
+    let withRaw = async (fn) => {
+        seq++
+        let cl = `t${seq}`
+        let wo = WOrm({ url, db: 'worm', cl })
+        let raw = null
+        try {
+            await wo.insert(_.map(['a', 'b', 'c'], (id) => ({ id, st: 'old', mk: `${id}-${seq}` })))
+            raw = open({ path: path.resolve(`${url}/worm/${cl}`), compression: true, useVersions: true })
+            await fn(wo, raw, seq)
+        }
+        finally {
+            if (raw !== null) {
+                await raw.close()
+            }
+            await wo.close()
+        }
+    }
+
+    it('should keep a row changed to unmatch after the call, and not count it', async function() {
+        await withRaw(async(wo, raw) => {
+            let pm = wo.delAll({ st: 'old' })
+            raw.putSync('c', { id: 'c', st: 'new' })
+            assert.strict.deepStrictEqual(await pm, { n: 2, nDeleted: 2, ok: 1 })
+            assert.strict.deepStrictEqual(await wo.select(), [{ id: 'c', st: 'new' }])
+        })
+    })
+
+    it('should keep a row deleted and inserted again as unmatched under the same key after the call', async function() {
+        await withRaw(async(wo, raw) => {
+            let pm = wo.delAll({ st: 'old' })
+            raw.removeSync('c')
+            raw.putSync('c', { id: 'c', st: 'again' })
+            assert.strict.deepStrictEqual(await pm, { n: 2, nDeleted: 2, ok: 1 })
+            assert.strict.deepStrictEqual(await wo.select(), [{ id: 'c', st: 'again' }])
+        })
+    })
+
+    //已不存在者不計: 無條件者只判鍵, 有條件者須排除讀不到之值(條件為$ne或null時會將讀不到之值判為命中)
+    _.each([undefined, { st: { $ne: 'new' } }, { nofield: null }], (find) => {
+        it(`should not count a row already deleted by others after the call, find: ${JSON.stringify(find)}`, async function() {
+            await withRaw(async(wo, raw) => {
+                let pm = wo.delAll(find)
+                raw.removeSync('c')
+                assert.strict.deepStrictEqual(await pm, { n: 2, nDeleted: 2, ok: 1 })
+                assert.strict.deepStrictEqual(await wo.select(), [])
+            })
+        })
+    })
+
+})

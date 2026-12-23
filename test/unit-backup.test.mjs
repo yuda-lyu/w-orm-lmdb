@@ -711,6 +711,39 @@ describe('backup', function() {
             })
         })
 
+        //懸空連結(連結之目標尚不存在): 寫入會落在連結之目標處, 故依其目標判定內外; 修前視為在外, 其後因建立資料夾失敗才reject且訊息帶完整路徑
+        //withDangling, 建立指向to(不存在)之連結jn, 結束先移除連結本身並確認其目標未被建立、來源資料檔完好
+        let withDangling = async(c, to, fn) => {
+            let jn = path.resolve(`${root}/jdang${seq}`)
+            fs.symlinkSync(to, jn, 'junction')
+            try {
+                await fn(jn)
+            }
+            finally {
+                fs.unlinkSync(jn)
+                assert.strict.equal(fs.lstatSync(jn, { throwIfNoEntry: false }), undefined, 'link should be removed')
+                assert.strict.equal(fs.existsSync(to), false, 'target of the link should not be created')
+                assert.strict.equal(fs.existsSync(path.join(c.storage, 'data.mdb')), true, 'source should be intact')
+            }
+        }
+        for (let [name, sub] of [['連結本身', ''], ['連結之下一層', 'sub']]) {
+            it(`判為內: 指向資料表資料夾內尚不存在位置之懸空連結(${name})`, async function() {
+                await withSrc(async(c) => {
+                    await withDangling(c, path.resolve(c.storage, 'ghost'), (jn) => chkIn(c, path.join(jn, sub)))
+                })
+            })
+        }
+        it('判為外: 指向資料表資料夾外尚不存在位置之懸空連結(通過內外判定, 於建立資料夾時失敗)', async function() {
+            if (!isWin) {
+                this.skip()
+            }
+            await withSrc(async(c) => {
+                await withDangling(c, path.resolve(`${root}/ghost-out${seq}`), async(jn) => {
+                    await assert.rejects(() => c.wo.backup(jn), (err) => msgOf(err).startsWith('can not backup, ENOENT'))
+                })
+            })
+        })
+
         //帳本R-BACKUP-01規則2[解開失敗則用原路徑]: 注入fs.realpathSync.native失敗, 兩側皆以原路徑比對, Windows之路徑不分大小寫
         it('判為內: 實體路徑解開失敗時以原路徑比對, 大小寫不同之子項仍判為內', async function() {
             if (!isWin) {

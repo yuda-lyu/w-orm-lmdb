@@ -2,6 +2,7 @@ import assert from 'assert'
 import _ from 'lodash-es'
 import w from 'wsemi'
 import WOrm from '../src/WOrmLmdb.mjs'
+import withWriteLock from './tools/withWriteLock.mjs'
 
 
 //規格出處: 建議w-orm-lmdb修正.md §2、§3, 帳本R-SAVE-01(save之option.merge)
@@ -233,6 +234,52 @@ describe('save-merge', function() {
                 })
             })
         }
+
+    })
+
+    //內容相同者由交易外之預讀即可判定而不開寫交易(R-SAVE-01規則3、10): 由他程序持有寫入鎖, 內容相同者於釋放前即回傳;
+    //輸入為類別實例者只比自有欄位, 原型上之可列舉欄位與建構函數不同皆不使其改走寫交易; 內容不同者須等其釋放, 為寫入鎖確實被持有之對照
+    describe('same content opens no write transaction', function() {
+
+        let row = { id: 'h1', a: 1, b: { c: 2 } }
+        //Row, 建構函數與一般物件不同, 且原型帶可列舉欄位
+        class Row {
+            constructor(d) {
+                Object.assign(this, d)
+            }
+        }
+        Row.prototype.ghost = 'g'
+
+        it('should return before the write lock held by another process is released when content is same, and wait for it when not', async function() {
+            seq++
+            let cl = `c${seq}`
+            let wo = WOrm({ url, db: 'worm', cl })
+            try {
+                await wo.insert(row)
+                await withWriteLock(`${url}/worm/${cl}`, async({ race, release }) => {
+                    let diff = null
+                    let pmDiff = wo.save({ id: 'h1', a: 9 }).then((rs) => {
+                        diff = rs
+                    })
+                    let same = await Promise.all([
+                        race(wo.save({ id: 'h1', a: 1 })),
+                        race(wo.save(_.cloneDeep(row), { merge: false })),
+                        race(wo.save(new Row({ id: 'h1', a: 1 }))),
+                        race(wo.save(new Row(_.cloneDeep(row)), { merge: false })),
+                    ])
+                    let diffBefore = diff
+                    release()
+                    await pmDiff
+                    assert.strict.deepStrictEqual(same, _.times(4, () => [r(1, 0, 0)]))
+                    assert.strict.equal(diffBefore, null, 'save with different content should wait for the write lock')
+                    assert.strict.deepStrictEqual(diff, [r(1, 0, 1)])
+                })
+                assert.strict.deepStrictEqual(await wo.selectByPk('h1'), { ...row, a: 9 })
+            }
+            finally {
+                await wo.close()
+            }
+        })
 
     })
 
@@ -643,6 +690,25 @@ describe('save-merge', function() {
                 assert.strict.deepStrictEqual(_.sortBy(_.map(rs, 'nModified')), [0, 0, 0, 0, 1])
                 assert.strict.deepStrictEqual(_.every(rs, (x) => x.n === 1 && x.nInserted === 0 && x.ok === 1), true)
                 assert.strict.deepStrictEqual(await wo.selectByPk('i4'), { id: 'i4', a: 1 })
+            })
+        })
+
+        //輸入為類別實例者同上: 交易內與現值之比對只用自有欄位, 不因建構函數不同而判為不同(修前5筆皆為1)
+        it('should write once and report nModified 1 only once for 5 concurrent identical save(merge:false) by class instances', async function() {
+            await withWo(async(wo) => {
+                class Row {
+                    constructor() {
+                        this.id = 'i5'
+                        this.a = 1
+                    }
+                }
+                await wo.insert({ id: 'i5', a: 0, b: 2 })
+                let rs = _.flatten(await Promise.all(_.times(5, function() {
+                    return wo.save(new Row(), { merge: false })
+                })))
+                assert.strict.deepStrictEqual(_.sortBy(_.map(rs, 'nModified')), [0, 0, 0, 0, 1])
+                assert.strict.deepStrictEqual(_.every(rs, (x) => x.n === 1 && x.nInserted === 0 && x.ok === 1), true)
+                assert.strict.deepStrictEqual(await wo.selectByPk('i5'), { id: 'i5', a: 1 })
             })
         })
 

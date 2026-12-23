@@ -218,3 +218,63 @@ describe('readerror reader slot', function() {
     })
 
 })
+
+
+//delAll之預讀後某列才變成無法解碼(R-DELALL-01): 有條件者須重讀而失敗, 整個交易回滾一筆都不刪; 無條件者只判鍵而照刪
+//預讀於呼叫當下同步完成, 緊接之裸lmdb同步寫入必落在預讀與刪除之間
+describe('readerror during delAll', function() {
+    let url = './test/_tmp/readerror-delall'
+
+    before(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    after(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    let withRaw = async (cl, fn) => {
+        let wo = WOrm({ url, db: 'worm', cl })
+        let raw = null
+        try {
+            await wo.insert(_.map(['a', 'b', 'c'], (id) => ({ id, st: 'old', mk: `${cl}-${id}` })))
+            raw = open({ path: path.resolve(`${url}/worm/${cl}`), compression: true, useVersions: true, encoding: 'binary' })
+            let evs = []
+            wo.on('error', (mode, data, err) => evs.push({ ev: 'error', mode, data, hasMsg: w.isestr(err) }))
+            wo.on('change', (mode) => evs.push({ ev: 'change', mode }))
+            await fn(wo, raw, evs)
+        }
+        finally {
+            if (raw !== null) {
+                await raw.close()
+            }
+            await wo.close()
+        }
+    }
+
+    it('should delete nothing and reject when a matched row becomes undecodable after the call, and succeed on retry', async function() {
+        await withRaw('f', async(wo, raw, evs) => {
+            let pm = wo.delAll({ st: 'old' }).then(() => 'resolve', (err) => (w.isestr(_.get(err, 'message')) ? 'reject' : 'reject without message'))
+            raw.putSync('c', Buffer.from([0xd9, 0x50, 0x41]))
+            assert.strict.equal(await pm, 'reject')
+            assert.strict.deepStrictEqual(_.filter(['a', 'b', 'c'], (id) => raw.doesExist(id)), ['a', 'b', 'c'])
+            assert.strict.deepStrictEqual(evs, [{ ev: 'error', mode: 'delAll', data: null, hasMsg: true }])
+
+            //排除原因後重試
+            raw.removeSync('c')
+            assert.strict.deepStrictEqual(await wo.delAll({ st: 'old' }), { n: 2, nDeleted: 2, ok: 1 })
+            assert.strict.deepStrictEqual(await wo.select(), [])
+        })
+    })
+
+    it('should delete all rows without find even if a row becomes undecodable after the call', async function() {
+        await withRaw('a', async(wo, raw, evs) => {
+            let pm = wo.delAll()
+            raw.putSync('c', Buffer.from([0xd9, 0x50, 0x41]))
+            assert.strict.deepStrictEqual(await pm, { n: 3, nDeleted: 3, ok: 1 })
+            assert.strict.deepStrictEqual(_.filter(['a', 'b', 'c'], (id) => raw.doesExist(id)), [])
+            assert.strict.deepStrictEqual(evs, [{ ev: 'change', mode: 'delAll' }])
+        })
+    })
+
+})

@@ -363,3 +363,37 @@ describe('writeerror', function() {
     })
 
 })
+
+
+//delAll依資料庫之實際鍵重讀與刪除(R-DELALL-01規則2): 他方以數字為鍵寫入之列亦可依條件刪除, 不符者保留
+describe('writeerror delAll by actual key', function() {
+    let url = './test/_tmp/writeerror-delall-key'
+
+    before(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    after(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    it('should delete a matched row stored under a number key by delAll(find)', async function() {
+        let wo = WOrm({ url, db: 'worm', cl: 't' })
+        let raw = null
+        try {
+            await wo.insert({ id: 'g1', st: 'text' })
+            raw = open({ path: path.resolve(`${url}/worm/t`), compression: true, useVersions: true })
+            raw.putSync(5, { st: 'num' })
+            raw.putSync(6, { st: 'num-keep' })
+            assert.strict.deepStrictEqual(await wo.delAll({ st: 'num' }), { n: 1, nDeleted: 1, ok: 1 })
+            assert.strict.deepStrictEqual([raw.doesExist(5), raw.doesExist(6), raw.doesExist('g1')], [false, true, true])
+        }
+        finally {
+            if (raw !== null) {
+                await raw.close()
+            }
+            await wo.close()
+        }
+    })
+
+})

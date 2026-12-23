@@ -364,9 +364,51 @@ describe('readable', function() {
             })
         })
 
-        //save之option成員(autoInsert、merge)不經判斷函數而以真假值使用, 不讀取其內容: 不可讀之值視同一般值(autoInsert為真、merge非false), 不拒絕
+        //save之option.autoInsert: 只有嚴格等於false者不插入, 其餘一律用預設true; 已存在之列不受影響(merge未給與false皆同)
+        let autoInserts = [
+            { name: 'not given', opt: () => ({}) },
+            { name: 'undefined', opt: () => ({ autoInsert: undefined }) },
+            { name: 'true', opt: () => ({ autoInsert: true }) },
+            { name: 'false', opt: () => ({ autoInsert: false }), off: true },
+            { name: 'null', opt: () => ({ autoInsert: null }) },
+            { name: '0', opt: () => ({ autoInsert: 0 }) },
+            { name: 'empty string', opt: () => ({ autoInsert: '' }) },
+            { name: 'NaN', opt: () => ({ autoInsert: NaN }) },
+            { name: '1', opt: () => ({ autoInsert: 1 }) },
+            { name: `string 'false'`, opt: () => ({ autoInsert: 'false' }) },
+            { name: 'plain object', opt: () => ({ autoInsert: {} }) },
+            { name: 'Boolean wrapper of false', opt: () => ({ autoInsert: new Boolean(false) }) }, // eslint-disable-line no-new-wrappers
+        ]
+        for (let c of autoInserts) {
+            for (let om of [{}, { merge: false }]) {
+                let tag = `option.autoInsert is ${c.name}${om.merge === false ? ', merge: false' : ''}`
+                it(`save: ${tag} -> a new row is ${c.off ? 'not inserted' : 'inserted'}`, async function() {
+                    await withWo(async(wo, evs) => {
+                        let r = await wo.save({ id: 'a1', name: 'n' }, { ...c.opt(), ...om })
+                        if (c.off) {
+                            assert.deepStrictEqual(r, [{ n: 0, nInserted: 0, nModified: 0, ok: 1 }])
+                            assert.strictEqual(await wo.selectByPk('a1'), null)
+                        }
+                        else {
+                            assert.deepStrictEqual(r, [{ n: 1, nInserted: 1, nModified: 0, ok: 1 }])
+                            assert.deepStrictEqual(await wo.selectByPk('a1'), { id: 'a1', name: 'n' })
+                        }
+                        assert.strictEqual(evs.filter((v) => v.type === 'error').length, 0)
+                    })
+                })
+                it(`save: ${tag} -> an existing row is updated as usual`, async function() {
+                    await withWo(async(wo) => {
+                        let r = await wo.save({ id: 'seed', name: 'n' }, { ...c.opt(), ...om })
+                        assert.deepStrictEqual(r, [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }])
+                        assert.deepStrictEqual(await wo.select(), [om.merge === false ? { id: 'seed', name: 'n' } : { id: 'seed', v: 1, name: 'n' }])
+                    })
+                })
+            }
+        }
+
+        //save之option成員(autoInsert、merge)只判是否嚴格等於false, 不讀取其內容: 不可讀之值非false而用預設, 不拒絕
         for (let c of unreadables) {
-            it(`save: option.autoInsert and option.merge are ${c.name} -> used as plain values, never read (unchanged)`, async function() {
+            it(`save: option.autoInsert and option.merge are ${c.name} -> not false so the defaults apply, never read (unchanged)`, async function() {
                 await withWo(async(wo, evs) => {
                     let r = await wo.save({ id: 'a1', name: 'n' }, { autoInsert: c.make(), merge: c.make() })
                     assert.deepStrictEqual(r, [{ n: 1, nInserted: 1, nModified: 0, ok: 1 }])

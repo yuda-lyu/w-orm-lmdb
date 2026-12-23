@@ -2,6 +2,7 @@
 //本程序無任何讀取路徑, 故自身不受讀取快照影響, 主程序所見之異常皆歸因於主程序之讀取
 //啟動參數為資料表之lmdb路徑, 須以fork啟動
 //put與remove指令可帶marker檔案路徑, 寫入提交後建立該檔, 供主程序不讓出事件迴圈而同步等待提交
+//hold指令持有寫交易(即寫入鎖)直至主程序建立release檔(至多15秒), 取得寫入鎖後建立marker檔
 import fs from 'fs'
 import { open } from 'lmdb'
 
@@ -55,6 +56,17 @@ process.on('message', async (m) => {
         if (m.marker) {
             fs.writeFileSync(m.marker, '')
         }
+        process.send({ done: m.cmd })
+    }
+    else if (m.cmd === 'hold') {
+        db.transactionSync(() => {
+            fs.writeFileSync(m.marker, '')
+            let t0 = Date.now()
+            let idle = new Int32Array(new SharedArrayBuffer(4))
+            while (!fs.existsSync(m.release) && Date.now() - t0 < 15000) {
+                Atomics.wait(idle, 0, 0, 5)
+            }
+        })
         process.send({ done: m.cmd })
     }
     else if (m.cmd === 'loopStart') {

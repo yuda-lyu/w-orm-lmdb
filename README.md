@@ -36,10 +36,13 @@ An operator for lmdb in nodejs.
 
 `w-orm-lmdb` guarantees write atomicity **within a single process only**. Do not have two or more processes writing to the same collection concurrently.
 
-Within one process, `insert` and `save` are safe under any amount of concurrency:
+Within one process, `insert`, `insertBulk`, `save`, `del` and `delAll` are safe under any amount of concurrency, whether the calls come from one instance or from several instances opened on the same path:
 
-- `insert` uses LMDB's conditional write (`ifNoExists`), so the "check the key is absent" and "write" steps happen inside one write transaction. Concurrent `insert` calls on the same id produce exactly one `nInserted: 1`; the rest report `nInserted: 0`.
-- `save` wraps its read-merge-write inside an LMDB write transaction, so concurrent `save` calls on the same id never lose an update.
+- `insert` uses LMDB's conditional write (`ifNoExists`), so the "check the key is absent" and "write" steps happen inside one write transaction. Concurrent `insert` calls on the same id produce exactly one `nInserted: 1`; the rest report `nInserted: 0`. All rows of one call are committed in the same transaction: either all of its new rows are written or none is, and a reader never sees only some of them. If the process ends after that commit but before the call returns, calling again is safe for rows that carry their own `id` (they already exist and are skipped); rows whose `id` was generated (`autoGenPk`) would be inserted a second time under another `id`, so give the rows an `id` yourself when a call may have to be repeated.
+- `insertBulk` checks and writes all rows of one call inside one write transaction. If any `id` already exists, or appears twice in the call, the call rejects and nothing is written.
+- `save` wraps its read-merge-write inside an LMDB write transaction, so concurrent `save` calls on the same id never lose an update. The rows of one call are committed one by one.
+- `del` deletes a row only if it still exists at that moment. When several calls delete the same row at the same time, exactly one of them reports `nDeleted: 1` and the others report `{ n: 0, nDeleted: 0, ok: 1 }` (as long as nobody inserts that `id` again in between). The rows of one call are deleted one by one, so when the call rejects halfway (for example because of `close()`), the rows before that point are already deleted.
+- `delAll` looks up the matching rows, then checks each of them again and deletes it inside one write transaction. A row that another call has changed so that it no longer matches is kept, `nDeleted` counts only the rows this call deleted, and if the call rejects, nothing was deleted. **Limitation**: rows that are added, or changed so that they match, after the call has started are not guaranteed to be deleted. Call `delAll` again after those writes have finished if they must go too.
 
 Across processes these guarantees do not hold, and the limitation comes from the underlying `lmdb-js` binding rather than from this package or from LMDB itself. LMDB's own multi-process design is sound — one writer at a time, serialized through a lock file — and `lmdb-js` documents its conditional writes as resolving `true` only "if the put was successful" and `false` "if the put did not occur due to the ifVersion not matching at the time of the commit". In practice that contract was observed to break when two processes contend for the same key at the same instant.
 
@@ -54,7 +57,7 @@ Notably, the failure needs an actual race. With the key already present before t
 
 What that means in practice when two processes write concurrently:
 
-- `nInserted` and `nModified` can be over-reported. Code that treats `nInserted === 1` as "this record is new" — to trigger a notification, an AI call, or any other expensive downstream action — may fire more than once for the same record.
+- `nInserted`, `nModified` and `nDeleted` can be over-reported, and what is said above about `del` and `delAll` is not guaranteed. Code that treats `nInserted === 1` as "this record is new" — to trigger a notification, an AI call, or any other expensive downstream action — may fire more than once for the same record.
 - When two processes create the same id at the same instant, both may report success and only one of the two payloads is kept.
 - `save` may lose an update, keeping only one side of two concurrent merges.
 - Key uniqueness and record count stay correct, and records that already exist are never overwritten. The database is not left structurally inconsistent.
@@ -87,7 +90,7 @@ let r = await wo.backup('./backup/users', { compact: true })
 // => { ok: 1, fpData: '<absolute path>/backup/users/data.mdb', size: 61440, compact: true }
 ```
 
-- **Target** `fpTar` is a folder. A missing folder (and its parents) is created. An existing folder must be empty, otherwise the call rejects (`can not backup by target folder which is not empty`) and nothing is written: it never overwrites or merges. A target that is a file, or the table's own folder or a folder inside it (including a folder inside it whose name begins with `..`, such as `..old`), is rejected too (compared on real paths, so reaching it through a junction (also one that points to a `\\?\Volume{...}` path), a symbolic link, a `subst` drive, an 8.3 short name or a `\\?\` prefix does not get around the check; see the network-share limitation below). When it succeeds the target holds exactly one file, `data.mdb` (no `lock.mdb`).
+- **Target** `fpTar` is a folder. A missing folder (and its parents) is created. An existing folder must be empty, otherwise the call rejects (`can not backup by target folder which is not empty`) and nothing is written: it never overwrites or merges. A target that is a file, or the table's own folder or a folder inside it (including a folder inside it whose name begins with `..`, such as `..old`), is rejected too (compared on real paths, so reaching it through a junction (also one that points to a `\\?\Volume{...}` path, or to a folder that does not exist yet), a symbolic link, a `subst` drive, an 8.3 short name or a `\\?\` prefix does not get around the check; see the network-share limitation below). When it succeeds the target holds exactly one file, `data.mdb` (no `lock.mdb`).
 - **Complete or absent**: the copy is written into a temporary sub-folder of the target and `data.mdb` is moved into place only after the copy has finished, after checking once more that the target still holds nothing but that temporary sub-folder (something created in it by someone else meanwhile makes the call reject and is left untouched), so a `data.mdb` that appears in the target is always complete, even if the process is killed during the backup (only a leftover `.backup-*` sub-folder can remain, and the next backup into the same folder is refused until you remove it). On an error the temporary sub-folder is removed, and the folders this call created are removed only while they are empty (content that someone else put into them in the meantime is never deleted); an existing empty target is left as it was.
 - **Snapshot**: it contains every write that had been awaited before the call; a write still in flight when `backup` is called may or may not be included. While the copy runs the environment keeps a read transaction, so pages overwritten in the meantime cannot be reused and the database file may grow temporarily.
 - **`compact`** (default `true`): compacts while copying (slower, smaller file). Only a boolean takes effect; any other value means the default.
@@ -97,6 +100,35 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: large database with non-stop writes**: when the database is fairly large and writes arrive without any pause while the backup runs (for example a loop that keeps committing as fast as it can), the backup can stall for a long time. Measured with a database of about 12MB and a continuous write load of over a hundred batches per second, a backup occasionally ran for more than 100 seconds; plain `lmdb-js` `db.backup` shows the same behaviour, so it comes from the LMDB layer and not from `WOrmLmdb`. While the backup is stalled the writes are not blocked, and `close()` keeps waiting for the backup (see above). Let the writes pause now and then during a backup, or back up when fewer writes are coming in.
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
+
+### Breaking changes (破壞性變更: deleting rows, inherited fields and `autoInsert`)
+
+There is no transition period.
+
+- **`delAll` checks every row again when it deletes, and deletes all or nothing**
+    - Before: rows were read first and then deleted one by one. A row that another call had meanwhile changed so that it no longer matched was deleted anyway. A `close()` or an error in between left some rows deleted while the call rejected.
+    - Now: the matching rows are checked again and deleted in one write transaction. A row that no longer matches is kept. If the call rejects, nothing was deleted. Rows added or changed to match after the call started may be kept.
+    - What to do: nothing in most cases. Call `delAll` again if rows written during the call must go too.
+- **`nDeleted` of `del` and `delAll` counts only rows that this call deleted**
+    - Before: several calls deleting the same row at the same time all reported it.
+    - Now: exactly one call reports `nDeleted: 1`; the others get `{ n: 0, nDeleted: 0, ok: 1 }`.
+    - What to do: treat `nDeleted: 0` with `ok: 1` as "already gone". Within one process, `nDeleted === 1` now means "this call deleted it".
+- **`save` no longer stores inherited fields**
+    - Before: when the row already existed, enumerable fields on the prototype of the given row were merged into the stored row.
+    - Now: only own enumerable fields are stored, the same as `insert`. A `toJSON` on the prototype of the given row is not used by `save` either, whether the row is inserted or updated (`insert` and `insertBulk` still store what such a `toJSON` returns).
+    - What to do: copy the inherited fields you want to keep onto the row, for example `{ ...proto, ...row }`.
+- **`save(data, { merge: false })` with a class instance equal to the stored row reports `nModified: 0`**
+    - Before: it was written again and reported `nModified: 1`.
+    - Now: nothing is written.
+    - What to do: nothing, unless you count writes.
+- **`option.autoInsert` of `save` is turned off only by `false`**
+    - Before: `null`, `0`, `''` and `NaN` also turned it off; a new row was not written and the call reported `n: 0`, `ok: 1`.
+    - Now: every value other than `false` means the default `true`, so the row is inserted.
+    - What to do: pass `autoInsert: false` when new rows must not be inserted.
+- **`backup` refuses a target that is a dangling link into the table folder with a fixed message**
+    - Before: `can not backup, ENOENT: ...` with the full path.
+    - Now: `can not backup by target inside the source table folder`.
+    - What to do: pass a folder outside the table folder.
 
 ### Breaking changes (破壞性變更: backup target)
 
@@ -162,7 +194,8 @@ await wo.save({ id: 'u1', name: 'peter' }, { merge: false })
 - The record that ends up stored is exactly the row you passed, as encoded by LMDB (the fidelity is the same as for `insert` and the default `save`: for example a `Set` reads back as an array, and the own keys `__proto__` and `__proto_` collapse into one). Keys of the old record that the row does not have are gone, array fields are replaced as a whole, and nested objects are not merged.
 - The overwrite is a single `put` inside the same LMDB write transaction that `save` already uses; there is no delete step. There is therefore no window in which the record is missing, a concurrent reader sees either the old or the new whole record, and if the write fails (for example the value cannot be serialized) the transaction is aborted and the old record is still there. Do not emulate this with `del` followed by `insert`: that is two writes, and a failure or a concurrent `insert` in between loses or replaces data.
 - `merge` takes effect only when it is exactly `false`. Omitted, `true` or any other value keeps the default deep merge, because an overwrite discards data.
-- `autoInsert` works the same way: when the id does not exist, `autoInsert: true` (default) inserts the row, `autoInsert: false` writes nothing and the result is `{ n: 0, nInserted: 0, nModified: 0, ok: 1 }`. `autoInsert` has no effect on a record that already exists.
+- `autoInsert` works the same way: when the id does not exist, `autoInsert: true` (default) inserts the row, `autoInsert: false` writes nothing and the result is `{ n: 0, nInserted: 0, nModified: 0, ok: 1 }`. Like `merge`, it takes effect only when it is exactly `false`; any other value means the default `true`. `autoInsert` has no effect on a record that already exists.
+- With or without `merge: false`, only the own enumerable fields of the row are compared, merged and stored. Fields on its prototype (for example those of a class) are not.
 - Result shape, ordering, per-row failure (`ok: 0` with `err`, without rejecting), batch-level errors and events (`insert` for an inserted row, then one `change` with mode `save`, `error` per failed row) are the same as the default `save`.
 - "Unchanged" is judged against the row itself: if the row equals the existing record, nothing is written and `nModified` is `0`. A row that is a subset of the existing record is a change (it removes keys) and `nModified` is `1`.
 - `merge` is an option of `w-orm-lmdb`; the other `w-orm-*` backends do not provide it.
@@ -241,7 +274,9 @@ Anything else the caller gave is **given**, and is accepted only if it is a well
 | `del` | that row gets `ok: 0` with `err` (unchanged) |
 | `selectByPk` | `null`, no event (unchanged) |
 
-The primary key counts only if it is an **own, enumerable property** of the row. An `id` that is **inherited** (on the prototype chain, for example `Object.create({ id: 'a9' })`, or a getter or data property on the prototype of a class instance; whatever the inherited value is: string, number or object) or an own **non-enumerable** property is treated as **not given**: with `autoGenPk: true` the row gets a generated key (an own, enumerable property, shadowing the inherited one), with `autoGenPk: false` the whole call rejects as above (`can not <insert|insertBulk|save> by data[<k>] without valid id when autoGenPk is false`). The inherited value is never used as the key: the row is not skipped, it does not collide with, overwrite or delete a stored row that has the same value, and no row without an `id` field is written. `del` treats such a row as having given no `id`: that row gets `ok: 0` with `invalid id: not a string at [data[<k>].id]` and nothing is deleted (an inherited empty string or non-string keeps its own message). The package decides after it has read the value the way it always did (an unset value is decided at once), and only a given value is checked for being an own enumerable property, without calling its getter, so a valid input is not read an extra time. `selectByPk` takes a plain `pk`, not a row, and is not affected. Inherited enumerable fields that are not the primary key are handled as before.
+The primary key counts only if it is an **own, enumerable property** of the row. An `id` that is **inherited** (on the prototype chain, for example `Object.create({ id: 'a9' })`, or a getter or data property on the prototype of a class instance; whatever the inherited value is: string, number or object) or an own **non-enumerable** property is treated as **not given**: with `autoGenPk: true` the row gets a generated key (an own, enumerable property, shadowing the inherited one), with `autoGenPk: false` the whole call rejects as above (`can not <insert|insertBulk|save> by data[<k>] without valid id when autoGenPk is false`). The inherited value is never used as the key: the row is not skipped, it does not collide with, overwrite or delete a stored row that has the same value, and no row without an `id` field is written. `del` treats such a row as having given no `id`: that row gets `ok: 0` with `invalid id: not a string at [data[<k>].id]` and nothing is deleted (an inherited empty string or non-string keeps its own message). The package decides after it has read the value the way it always did (an unset value is decided at once), and only a given value is checked for being an own enumerable property, without calling its getter, so a valid input is not read an extra time. `selectByPk` takes a plain `pk`, not a row, and is not affected. Inherited enumerable fields that are not the primary key are not stored either.
+
+Pass plain objects as rows. A row with its own `id` whose prototype also has an `id` that is read-only or has only a getter is refused with `invalid data: must be a readable value`; if the prototype has a setter for `id`, the row counts as having given no `id`.
 
 ### Input that throws when it is read (讀取即拋錯之輸入)
 

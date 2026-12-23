@@ -184,6 +184,31 @@ describe('closing', function() {
         vget[9] = await midop('del', (o) => o.del([{ id: 'r1' }, { id: 'r2' }]))
         vget[10] = await midop('delAll', (o) => o.delAll())
 
+        //rowsLeft, 重新開啟資料表計列數
+        let rowsLeft = async (cl) => {
+            let o = WOrm({ url, db: 'worm', cl })
+            let n = _.size(await o.select())
+            await o.close()
+            return n
+        }
+        vget[21] = await rowsLeft('m-delAll')
+
+        //刪除進行中才close: 呼叫delAll後隔一個計時器再close
+        let delAllThenClose = async (ms) => {
+            let cl = `dc${ms}`
+            let o = WOrm({ url, db: 'worm', cl })
+            await o.insert(_.times(200, (i) => ({ id: `r${i}`, v: i })))
+            let pm = run('delAll', o.delAll())
+            await new Promise((resolve) => setTimeout(resolve, ms))
+            await o.close()
+            let r = await pm
+            return { r: _.omit(r, 'fast'), left: await rowsLeft(cl) }
+        }
+        vget[22] = []
+        for (let ms of [0, 1, 2, 3, 4]) {
+            vget[22].push(await delAllThenClose(ms))
+        }
+
         //重複close
         let wo3 = WOrm({ url, db: 'worm', cl: 'c3' })
         await wo3.insert({ id: 'k1' })
@@ -359,6 +384,22 @@ describe('closing', function() {
     vans[10] = { type: 'reject', msg: true, fast: true }
     it(`should get ${JSON.stringify(vans[10])} for delAll with close right after call`, async function() {
         assert.strict.deepStrictEqual(vget[10], vans[10])
+    })
+
+    //判定與刪除於同一交易內, 交易開始前即close者一筆都不刪(R-DELALL-01)
+    vans[21] = 2
+    it(`should get ${JSON.stringify(vans[21])} for records left by delAll rejected by close right after call`, async function() {
+        assert.strict.deepStrictEqual(vget[21], vans[21])
+    })
+
+    //刪除進行中才close者, 只能為[全部刪除而resolve]或[一筆未刪而reject], 不得只刪一部分
+    it('should delete all rows or none by delAll with close during the call', async function() {
+        let all = { r: { type: 'resolve', res: { n: 200, nDeleted: 200, ok: 1 } }, left: 0 }
+        let none = { r: { type: 'reject', msg: true }, left: 200 }
+        assert.strict.equal(vget[22].length, 5)
+        _.each(vget[22], (v) => {
+            assert.strict.deepStrictEqual(v, v.r.type === 'resolve' ? all : none)
+        })
     })
 
     vans[11] = 'resolve'

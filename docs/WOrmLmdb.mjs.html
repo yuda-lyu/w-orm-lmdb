@@ -47,7 +47,7 @@
         <article>
             <pre class="prettyprint source linenums"><code>import fs from 'fs'
 import path from 'path'
-import { open, ABORT, keyValueToBuffer } from 'lmdb'
+import { open, ABORT, IF_EXISTS, keyValueToBuffer } from 'lmdb'
 // import mingo from 'mingo' //mingo內未更新import寫法, 會導致ERR_UNSUPPORTED_DIR_IMPORT, 故須改用require引入使用
 import mingo from './reqMingo.js'
 import size from 'lodash-es/size.js'
@@ -75,6 +75,7 @@ import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
 
@@ -1113,11 +1114,12 @@ function WOrmLmdb(opt = {}) {
      * option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內以輸入整筆取代既有數據，舊數據中不在輸入內之鍵不保留，陣列欄位整筆替換，
      * 不經刪除故無[刪後插前]之空窗，寫入失敗(如數據無法序列化)時原數據仍在。merge為w-orm-lmdb之選項，系列其他後端未提供。
      * 存入內容為輸入經LMDB編碼器往返後之結果，型別與欄名之保真範圍同insert與預設save(如Set讀回為陣列，自有欄名__proto__與__proto_會併為一鍵)
+     * 比對、合併與寫入皆只用各筆最外層之自有可列舉欄位：類別實例等之原型上之欄位不存入，亦不影響[內容相同不寫入]之判定
      *
      * @memberOf WOrmLmdb
      * @param {Object|Array} data 輸入數據物件或陣列；id給了而非字串者該筆ok為0並附err(invalid id: not a string at [data[k].id])而不替換為新主鍵，id為繼承(原型鏈上)或自有不可列舉者視為未帶(autoGenPk為true補新主鍵、為false整批reject，不以繼承值覆寫同值之既有列)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
      * @param {Object} [option={}] 輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器者同樣轉固定詞彙(invalid option.&lt;鍵>: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)
-     * @param {boolean} [option.autoInsert=true]輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true；merge為false時同樣適用，已有數據者不受影響
+     * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true；僅嚴格給false才不插入，其餘值(含null、0、''、NaN)一律視同true。merge為false時同樣適用，已有數據者不受影響
      * @param {boolean} [option.merge=true] 輸入已有數據時是否將輸入深層合併進既有數據，預設為true；僅嚴格給false才改為整筆覆寫(存入者恰為該筆輸入之內容)，其餘值(含null、0、'false')一律視同true。覆寫時[內容相同不寫入]之基準為輸入與既有數據相同
      * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列，各筆為{n,nInserted,nModified,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗者(如主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、須插入而主鍵超過上述上限、數據無法序列化)ok為0並附err，reject回傳錯誤訊息；數據元素非物件等整批性錯誤於任何寫入之前reject；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已處理之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
      */
@@ -1139,14 +1141,13 @@ function WOrmLmdb(opt = {}) {
         }
 
         //autoInsert與isOverwrite, option為呼叫端給的值: option不可讀(已撤銷之Proxy等)或其成員為拋錯之存取器者依原失敗通道(error事件恰一次且data為null後reject, 不寫入)以固定詞彙拒絕(R-READABLE-01, 全族口徑A1與A2);
-        //autoInsert值不經判斷函數而以真假值使用, 未給為true;
-        //isOverwrite: option.merge嚴格等於false者為整筆覆寫, 其餘(未給、true與非布林值)維持深層合併; 覆寫會丟棄舊記錄中不在新記錄內之鍵, 屬較具破壞性之一方, 故不採autoInsert之真假值判定;
+        //二者皆只有嚴格等於false者才改變預設行為, 其餘(未給、true與非布林值)一律用預設, 不讀取其內容:
+        //autoInsert: false者不插入; isOverwrite: option.merge為false者為整筆覆寫, 其餘維持深層合併;
         //選項取值拋錯屬整批性錯誤而先發出error事件(T10.3), 且於任何寫入之前
         let autoInsert = true
         let isOverwrite = false
         try {
-            let v = getOpt(option, 'autoInsert')
-            autoInsert = v === undefined ? true : v
+            autoInsert = getOpt(option, 'autoInsert') !== false
             isOverwrite = getOpt(option, 'merge') === false
         }
         catch (err) {
@@ -1198,6 +1199,10 @@ function WOrmLmdb(opt = {}) {
                         throw mkErr(msgs[k])
                     }
 
+                    //vo, 只含v之自有可列舉欄位之淺複本(自有存取器已於cloneDeep轉為資料屬性), 其後之比對、合併、寫入一律用之:
+                    //v保留原型, 而merge(keysIn)會讀到原型上之欄位, isEqual會因建構函數不同而判為不同, 編碼器會改存原型上toJSON之結果
+                    let vo = { ...v }
+
                     //快速路徑, 先不開寫交易直接預讀, 內容相同者本就不須寫入, 可省去開啟寫交易之成本
                     //預讀值縱使已被其他寫入者更動而過期亦不影響正確性, 因內容相同時本次save等價於無操作,
                     //無操作可視為於預讀當下即已完成, 其後他人之寫入結果與[本次save先執行再輪到他人]相同
@@ -1218,7 +1223,7 @@ function WOrmLmdb(opt = {}) {
                     }
                     //內容相同之判定基準隨merge而異: 合併為[合併後結果與現值相同], 覆寫為[待寫入物件與現值相同];
                     //覆寫不可沿用合併之基準, 否則輸入為現值之子集(欲刪鍵)時會被誤判為無須寫入
-                    if (iseobj(vp) &amp;&amp; (isOverwrite ? isEqual(vp, v) : isEqual(merge({}, vp, v), vp))) {
+                    if (iseobj(vp) &amp;&amp; (isOverwrite ? isEqual(vp, vo) : isEqual(merge({}, vp, vo), vp))) {
                         //合併後(覆寫為待寫入物件)與現值相同不須寫入, 惟已命中v.id故n為1
                         return {
                             n: 1,
@@ -1250,12 +1255,12 @@ function WOrmLmdb(opt = {}) {
 
                             //vm, 寫入後之結果: 合併為合併後之結果; 覆寫為待寫入物件本身(舊記錄中不在其內之鍵不保留, 陣列欄位整筆替換),
                             //覆寫由同一寫交易內之put直接取代, 不經刪除, 故無[刪後插前]之空窗, put失敗(如數據無法序列化)時交易中止而原記錄仍在
-                            //合併路徑: vIn為以merge(lodash)讀取v一次所得之純資料物件, 檢核之並以之合併: merge以keysIn取值, 會讀到繼承之可列舉存取器(類別實例之原型上),
-                            //其每次讀取可回不同值, 上方對複本之檢核與此處合併所讀者未必相同, 故檢查之值即合併之值; 不合格者交易中止, 該筆ok為0;
-                            //只檢核來自輸入者(vIn), 不檢核現值vv之既有內容; 覆寫路徑之vm即v本身(msgpack只編碼自有屬性, 自有存取器已於cloneDeep轉為資料屬性), 不須再檢
-                            let vm = v
+                            //合併路徑: vIn為以merge(lodash)讀取vo一次所得之純資料物件, 檢核之並以之合併, 故檢查之值即合併之值; 不合格者交易中止, 該筆ok為0:
+                            //入口之檢核會讀到原型上之存取器, 其被讀取時可改寫自有欄位, 故入口所檢核者與此處合併者未必相同;
+                            //只檢核來自輸入者(vIn), 不檢核現值vv之既有內容
+                            let vm = vo
                             if (!isOverwrite) {
-                                let vIn = merge({}, v)
+                                let vIn = merge({}, vo)
                                 let eIn = chkOrmData(vIn, { root: `data[${k}]` })
                                 if (eIn !== null) {
                                     throw mkErr(`invalid data: ${eIn.reason} at [${eIn.path}]`)
@@ -1282,7 +1287,7 @@ function WOrmLmdb(opt = {}) {
                             if (autoInsert) {
 
                                 //put
-                                client.put(v.id, v)
+                                client.put(v.id, vo)
 
                                 inserted = true
                             }
@@ -1405,6 +1410,8 @@ function WOrmLmdb(opt = {}) {
     /**
      * 刪除數據
      *
+     * nDeleted依刪除當下該筆是否存在決定：同一程序內多方同時刪除同一筆者只有一方得1，其餘為{n:0,nDeleted:0,ok:1}(同主鍵未命中)，故nDeleted為1即表示該筆由本次呼叫刪除。
+     *
      * @memberOf WOrmLmdb
      * @param {Object|Array} data 輸入數據物件或陣列；id非字串(含未給)者該筆ok為0並附err，id為繼承(原型鏈上)或自有不可列舉者視為未給(同樣ok為0並附invalid id: not a string，不刪除庫內與繼承值同值之列)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
      * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之刪除結果陣列，各筆為{n,nDeleted,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗或未給有效id者(id未給、非字串、空字串、含NUL或孤立代理字元，err為invalid id: 原因 at [data[k].id]，不回顯值)ok為0並附err，reject回傳錯誤訊息；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已刪除之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
@@ -1488,12 +1495,13 @@ function WOrmLmdb(opt = {}) {
                         //查找資料表內v.id, 讀取之錯誤由下方catch處置
                         let vv = await getValue(id, 'del')
 
-                        //check
-                        if (iseobj(vv)) {
-                            //已存在v.id則須刪除
+                        //del, 已存在v.id則須刪除; 讀取後可能已由他人先刪除, 故以IF_EXISTS條件刪除, 由LMDB於寫交易內判定刪除當下是否存在,
+                        //回傳true才是由本次刪除(不帶IF_EXISTS者不論有無刪到恆回true)
+                        let done = iseobj(vv) &amp;&amp; await client.del(id, IF_EXISTS)
 
-                            //del
-                            await client.del(id)
+                        //check
+                        if (done) {
+                            //由本次刪除
 
                             //rest
                             rest = {
@@ -1504,7 +1512,7 @@ function WOrmLmdb(opt = {}) {
 
                         }
                         else {
-                            //不存在v.id則不刪除, 未命中故n為0
+                            //不存在v.id, 或於讀取後已由他人刪除, 未命中故n為0
                             rest = {
                                 n: 0,
                                 nDeleted: 0,
@@ -1601,7 +1609,9 @@ function WOrmLmdb(opt = {}) {
      *    需明確表達時可用可攜寫法: 排除NULL為{$and:[{f:{$ne:null}},{f:{$ne:x}}]}，含NULL為{$or:[{f:null},{f:{$ne:x}}]}。
      *
      * n與nDeleted皆為實際刪除筆數，不取全表筆數。條件無命中時回{n:0,nDeleted:0,ok:1}，不視為錯誤。
-     * 處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已刪除之筆不回滾，呼叫端須重新讀取確認；刪除依資料庫之實際鍵。
+     * 判定與刪除於同一個寫交易內完成，全有全無：整批reject者(如刪除開始前被close、刪除中某筆無法讀取)一筆都不刪；刪除已開始後才close者，close等其完成而照常回傳。
+     * 是否命中以刪除當下為準：呼叫後他人已改為不符條件或已先刪除者，不刪亦不計入nDeleted；呼叫後他人才新增或才改為符合條件者，不保證刪除，須連同刪除者請於他人寫入完成後再呼叫一次。
+     * 上述保證只及於同一程序內之寫入，多個程序同時寫入者不保證(見README)。刪除依資料庫之實際鍵。
      *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入刪除條件物件，不給予find則代表刪除全部數據
@@ -1636,25 +1646,46 @@ function WOrmLmdb(opt = {}) {
             //刪除依資料庫之實際鍵而非數據之id欄位: 數據不帶有效id者(如他方寫入)以id刪除會拋錯, 致整表無從刪除
             let ltkv = readAll('delAll', true)
 
-            //kps, 須刪除之鍵, 有條件者逐筆以同一查詢條件判定是否命中, 複本無自有鍵(未給、undefined、{})為全部
+            //match, 有條件者之命中判定, 複本無自有鍵(未給、undefined、{})為全部而無須判定, 為null
+            let match = Reflect.ownKeys(fc).length > 0 ? mkMatch(fc) : null
+
+            //kps, 候選之鍵, 有條件者逐筆以同一查詢條件判定是否命中
             //判定逐筆進行而不另建主鍵對照, 故無以一般物件加in判斷時之原型鏈誤判(主鍵為constructor、toString等)
             let kps = []
-            if (Reflect.ownKeys(fc).length > 0) {
-                let match = mkMatch(fc)
-                for (let kv of ltkv) {
-                    if (match(kv.value)) {
-                        kps.push(kv.key)
-                    }
+            for (let kv of ltkv) {
+                if (match === null || match(kv.value)) {
+                    kps.push(kv.key)
                 }
             }
-            else {
-                kps = map(ltkv, 'key')
-            }
-            let nDel = size(kps)
 
-            //del
-            for (let k of kps) {
-                await client.del(k)
+            //nDel, 實際刪除筆數; 無候選者不開寫交易: 已完成全部資料庫存取, 其後被close者仍照常回傳(T4)
+            let nDel = 0
+            if (size(kps) > 0) {
+
+                //childTransaction, 候選之鍵於同一寫交易內逐筆重讀再判, 仍命中才刪: 上方讀取後至此之間他人可能已改為不符條件或已刪除;
+                //回調內任一處拋錯(如某筆無法解碼)則整個交易回滾, 一筆都不刪(非同步之client.transaction拋錯時不回滾, 故不可用)
+                //注意: 回調函數須為同步函數, 不可使用await, 否則其後之操作會逸出本交易
+                nDel = await client.childTransaction(() => {
+                    let n = 0
+                    for (let k of kps) {
+                        let hit = false
+                        if (match === null) {
+                            //無條件者只判鍵是否存在而不解碼數據, 無法解碼者亦可刪除
+                            hit = client.doesExist(k)
+                        }
+                        else {
+                            //已不存在者為undefined, 須先排除: 條件為$ne或null者會將undefined判為命中
+                            let v = client.get(k)
+                            hit = v !== undefined &amp;&amp; match(v)
+                        }
+                        if (hit) {
+                            client.remove(k)
+                            n++
+                        }
+                    }
+                    return n
+                })
+
             }
 
             //res, n為實際刪除筆數而非全表筆數, 故與nDeleted同值
@@ -1711,7 +1742,7 @@ function WOrmLmdb(opt = {}) {
      * 快照含呼叫前已await完成之寫入；呼叫當下進行中而未完成之寫入不保證含入。備份進行期間環境保有一個讀交易，期間被覆寫之頁面不被回收，資料庫檔可能暫時增大。
      *
      * 目標fpTar為資料夾：不存在時(含其上層)自動建立；已存在時須為空資料夾，否則整批reject而不寫入任何東西(不覆蓋、不合併)；
-     * 不得為本資料表自身之資料夾或其內(以實體路徑比對，經符號連結、連接點(含指向磁碟區路徑者)、subst磁碟、8.3短名或`\\?\`前綴之別名亦同；其內名稱以..起首之資料夾如..old亦屬其內)。
+     * 不得為本資料表自身之資料夾或其內(以實體路徑比對，經符號連結、連接點(含指向磁碟區路徑者、目標尚不存在者)、subst磁碟、8.3短名或`\\?\`前綴之別名亦同；其內名稱以..起首之資料夾如..old亦屬其內)。
      * 完成後目標內只有data.mdb(不含lock.mdb)，其為完整之LMDB資料庫檔，
      * 還原法為將data.mdb置於資料表資料夾(url/db/cl)內以WOrmLmdb開啟，或直接以lmdb開啟該目標資料夾。
      * 備份先寫於目標內之暫存子資料夾，完成後再確認目標內除該暫存夾外別無他物(備份期間他處於目標內建立東西者整批reject且不動該東西)，才以改名將data.mdb移入目標、再刪暫存子資料夾，故目標內出現data.mdb即表示複製已完成；
@@ -1761,25 +1792,10 @@ function WOrmLmdb(opt = {}) {
                 throw bad(`invalid fpTar: ${r}`)
             }
 
-            //realOf, 取路徑之實體路徑: 已存在之最深上層以fs.realpathSync.native(作業系統之解析: 符號連結、連接點、指向磁碟區路徑之連接點、subst磁碟、
-            //8.3短名、\\?\前綴皆解開; fs.realpathSync不解開後四者)解開, 其下尚未存在之各層原樣接回; 指回本機之UNC路徑解不開(使用限制); 解開失敗則用原路徑
+            //realOf, 取路徑之實際位置(wsemi之fsRealPath, 經fs.realpathSync.native解開符號連結、連接點、指向磁碟區路徑之連接點、subst磁碟、8.3短名、\\?\前綴):
+            //尚未存在之各層原樣接回; 懸空連結(目標尚不存在)依其目標續解, 因寫入會落在其目標處; 指回本機之UNC路徑解不開(使用限制); 取不到(null)則用原路徑
             let realOf = (p) => {
-                try {
-                    let rest = []
-                    let cur = p
-                    while (!fs.existsSync(cur)) {
-                        let up = path.dirname(cur)
-                        if (up === cur) {
-                            break
-                        }
-                        rest.unshift(path.basename(cur))
-                        cur = up
-                    }
-                    return path.join(fs.realpathSync.native(cur), ...rest)
-                }
-                catch (err) {
-                    return p
-                }
+                return fsRealPath(p) ?? p
             }
 
             //dir, 目標之絕對路徑; 不得為本資料表自身之資料夾或其內(以實體路徑比對, 經符號連結或連接點之別名亦同):
@@ -1934,7 +1950,7 @@ export default WOrmLmdb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:45:37 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 24 2026 07:30:34 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -7,7 +7,7 @@ import cvStrCases from 'wsemi/src/_cvOrmStrCases.mjs'
 import WOrm from '../src/WOrmLmdb.mjs'
 
 
-//字串良構(帳本R-ORMSTR-01; 規則: C:\opensrcOper\dspec\w-orm系列條件語法支援盤點.md〈一之三〉9.)
+//字串良構(帳本R-ORMSTR-01; 規則: 主控之跨套件規格〈w-orm系列條件語法支援盤點〉一之三第9點)
 //共用檢核為wsemi之chkOrmStr、chkOrmData, 契約案例表為wsemi之_cvOrmStrCases(各w-orm-*逐案對公開API執行, 每案全新資料表),
 //本檔驗證各入口(insert、insertBulk、save、del、selectByPk與建構)確實呼叫共用檢核並只使用複製後之複本, 而未被後端(msgpack、lmdb鍵編碼)改寫或略過
 //lmdb能力: doc=可帶任意欄位名與巢狀結構; 無GridFS(group='gfs'與need含'gfs'者略過)
@@ -561,9 +561,9 @@ describe('wellformed', function() {
         })
     })
 
-    describe('lmdb特有: save合併路徑之繼承存取器(檢查之值即寫入之值)', function() {
-        //類別實例(原型非Object.prototype)上之可列舉存取器: cloneDeep保留原型故仍在複本上, lodash merge(keysIn)於合併時讀取之;
-        //存取器每次讀取可回不同值, 故合併後之最終物件(實際寫入者)須再檢核一次
+    describe('lmdb特有: save更新既有列時之繼承存取器(只寫入自有欄位)', function() {
+        //類別實例(原型非Object.prototype)上之可列舉存取器: cloneDeep保留原型故仍在複本上, 入口之檢核會讀取之而拒絕其不良構之值;
+        //比對、合併、寫入只用自有可列舉欄位, 故其值不存入; 存取器被讀取時可改寫自有欄位, 故實際合併者於交易內再檢核一次
         let mkInh = (id, vals) => {
             let n = 0
             let proto = {
@@ -579,21 +579,40 @@ describe('wellformed', function() {
             return d
         }
 
-        it('繼承存取器首次讀回良構值、其後讀回孤立代理: 該筆ok:0附err, 原記錄不變', async function() {
+        it('繼承存取器首次讀回良構值、其後讀回孤立代理: 通過檢核, 只存入自有欄位', async function() {
             let wo = freshBackend()
             try {
                 await wo.insert({ id: 'g1', name: 'pre' })
                 let r = await wo.save([mkInh('g1', ['ok', 'bad\uD800'])])
-                assert.strict.deepStrictEqual(r.map((v) => v.ok), [0])
-                assert.strict.equal(r[0].err, 'invalid data: string contains lone surrogate at [data[0].flip]')
-                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'pre' })
+                assert.strict.deepStrictEqual(r, [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }])
+                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'n' })
             }
             finally {
                 await wo.close()
             }
         })
 
-        it('繼承存取器自第k次讀取起回孤立代理(k=1..6): 寫入者不得為孤立代理(該筆拒收且原記錄不變, 或寫入檢核所讀之良構值)', async function() {
+        it('繼承存取器於入口檢核讀取時把自有欄位改寫為孤立代理: 由交易內之檢核擋下, 該筆ok:0附err, 原記錄不變', async function() {
+            let wo = freshBackend()
+            try {
+                await wo.insert({ id: 'g1', a: 'pre' })
+                let proto = {
+                    get flip() {
+                        this.a = 'bad\uD800'
+                        return 'ok'
+                    }
+                }
+                let r = await wo.save([Object.assign(Object.create(proto), { id: 'g1', a: 'new' })])
+                assert.strict.deepStrictEqual(r.map((v) => v.ok), [0])
+                assert.strict.equal(r[0].err, 'invalid data: string contains lone surrogate at [data[0].a]')
+                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', a: 'pre' })
+            }
+            finally {
+                await wo.close()
+            }
+        })
+
+        it('繼承存取器自第k次讀取起回孤立代理(k=1..6): 該筆拒收且原記錄不變, 或只寫入自有欄位', async function() {
             let nRej = 0
             let nOk = 0
             for (let kBad = 1; kBad <= 6; kBad++) {
@@ -619,7 +638,7 @@ describe('wellformed', function() {
                     }
                     else {
                         nOk++
-                        assert.strict.equal(row.flip, 'ok', `k=${kBad}`)
+                        assert.strict.deepStrictEqual(row, { id: 'g1', name: 'n' }, `k=${kBad}`)
                     }
                 }
                 finally {
@@ -650,13 +669,13 @@ describe('wellformed', function() {
             }
         })
 
-        it('繼承存取器恆回良構值: 照常合併存入(既有行為不變)', async function() {
+        it('繼承存取器恆回良構值: 只存入自有欄位, 不存入繼承之值', async function() {
             let wo = freshBackend()
             try {
                 await wo.insert({ id: 'g1', name: 'pre' })
                 let r = await wo.save([mkInh('g1', ['ok'])])
                 assert.strict.deepStrictEqual(r.map((v) => v.ok), [1])
-                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'n', flip: 'ok' })
+                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'n' })
             }
             finally {
                 await wo.close()

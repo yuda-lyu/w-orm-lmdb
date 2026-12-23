@@ -169,3 +169,49 @@ describe('insert', function() {
     })
 
 })
+
+
+//一次insert之各列於同一交易提交(R-WRITE-01): 全部條件寫入於同一事件迴圈送出, 他人只看得到全部未寫或全部已寫
+describe('insert all rows of one call in one commit', function() {
+    let url = './test/_tmp/insert-onecommit'
+
+    before(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    after(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    it('should only see 0 or 5000 rows from another instance while inserting 5000 rows', async function() {
+        let w1 = WOrm({ url, db: 'worm', cl: 't' })
+        let w2 = WOrm({ url, db: 'worm', cl: 't' })
+        try {
+            let done = false
+            let pm = w1.insert(_.times(5000, (i) => ({ id: `k${i}`, v: i })))
+                .finally(() => {
+                    done = true
+                })
+            let polls = 0
+            let seen = new Set()
+            for (;;) {
+                if (done) {
+                    break
+                }
+                seen.add(_.size(await w2.select()))
+                polls++
+                await new Promise((resolve) => setImmediate(resolve))
+            }
+            assert.strict.deepStrictEqual(await pm, { n: 5000, nInserted: 5000, ok: 1 })
+            seen.add(_.size(await w2.select()))
+            assert.strict.ok(polls > 0, 'should poll while inserting')
+            assert.strict.deepStrictEqual(_.filter([...seen], (n) => n !== 0 && n !== 5000), [])
+            assert.strict.ok(seen.has(5000))
+        }
+        finally {
+            await w1.close()
+            await w2.close()
+        }
+    })
+
+})

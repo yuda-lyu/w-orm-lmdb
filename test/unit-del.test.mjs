@@ -125,3 +125,74 @@ describe('del', function() {
     })
 
 })
+
+
+//nDeleted依刪除當下該筆是否存在決定(R-WRITE-01): 多方同時刪除同一筆者只有一方得1, 其餘同主鍵未命中
+describe('del concurrency', function() {
+    let url = './test/_tmp/del-concurrency'
+    let hit = { n: 1, nDeleted: 1, ok: 1 }
+    let miss = { n: 0, nDeleted: 0, ok: 1 }
+
+    before(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    after(function() {
+        w.fsDeleteFolder(url)
+    })
+
+    //withWos, 對同一資料表開n個實例
+    let withWos = async (cl, n, fn) => {
+        let wos = _.times(n, () => WOrm({ url, db: 'worm', cl }))
+        try {
+            await fn(...wos)
+        }
+        finally {
+            for (let wo of wos) {
+                await wo.close()
+            }
+        }
+    }
+
+    //race, 30輪, 每輪插入一筆後由兩個呼叫端同時刪除, 回傳各輪之結果(命中者排前)
+    let race = async (w1, w2) => {
+        let rss = []
+        for (let i = 0; i < 30; i++) {
+            await w1.insert({ id: `x${i}`, v: i })
+            let rs = _.flatten(await Promise.all([w1.del({ id: `x${i}` }), w2.del({ id: `x${i}` })]))
+            rss.push(_.orderBy(rs, 'nDeleted', 'desc'))
+        }
+        return rss
+    }
+
+    it('should get exactly one nDeleted 1 by 2 concurrent del on the same id by the same instance, 30 rounds', async function() {
+        await withWos('one', 1, async(wo) => {
+            assert.strict.deepStrictEqual(await race(wo, wo), _.times(30, () => [hit, miss]))
+            assert.strict.deepStrictEqual(await wo.select(), [])
+        })
+    })
+
+    it('should get exactly one nDeleted 1 by 2 concurrent del on the same id by 2 instances, 30 rounds', async function() {
+        await withWos('two', 2, async(w1, w2) => {
+            assert.strict.deepStrictEqual(await race(w1, w2), _.times(30, () => [hit, miss]))
+            assert.strict.deepStrictEqual(await w1.select(), [])
+        })
+    })
+
+    it('should get 1 for sum of nDeleted by 20 concurrent del on the same id', async function() {
+        await withWos('many', 1, async(wo) => {
+            await wo.insert({ id: 'x', v: 1 })
+            let rs = _.flatten(await Promise.all(_.times(20, () => wo.del({ id: 'x' }))))
+            assert.strict.equal(_.sumBy(rs, 'nDeleted'), 1)
+            assert.strict.deepStrictEqual(_.map(rs, 'ok'), _.times(20, () => 1))
+        })
+    })
+
+    it('should get nDeleted 1 then 0 for the same id given twice in one call', async function() {
+        await withWos('dup', 1, async(wo) => {
+            await wo.insert({ id: 'x', v: 1 })
+            assert.strict.deepStrictEqual(await wo.del([{ id: 'x' }, { id: 'x' }]), [hit, miss])
+        })
+    })
+
+})
