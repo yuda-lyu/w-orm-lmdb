@@ -563,7 +563,7 @@ describe('wellformed', function() {
 
     describe('lmdb特有: save更新既有列時之繼承存取器(只寫入自有欄位)', function() {
         //類別實例(原型非Object.prototype)上之可列舉存取器: cloneDeep保留原型故仍在複本上, 入口之檢核會讀取之而拒絕其不良構之值;
-        //比對、合併、寫入只用自有可列舉欄位, 故其值不存入; 存取器被讀取時可改寫自有欄位, 故實際合併者於交易內再檢核一次
+        //比對與寫入只用自有可列舉欄位, 故其值不存入; 存取器被讀取時可改寫自有欄位, 故實際寫入者於交易內再檢核一次
         let mkInh = (id, vals) => {
             let n = 0
             let proto = {

@@ -6,7 +6,7 @@ import WOrm from '../src/WOrmLmdb.mjs'
 
 
 //rulebook R-ROWUNIT-01: 補主鍵以陣列之元素為單位, 同一物件於一批內出現多次而未帶主鍵者各自為一列
-//rulebook R-UNDEF-01: insert、insertBulk、save之值為undefined之欄視為未給, 不存入、不計為變更, 巢狀物件內者同
+//rulebook R-UNDEF-01: insert、insertBulk、save之值為undefined之欄視為未給, 不存入、不計為變更; 給了之物件欄內者不存入該鍵, 陣列之元素存為null
 //rulebook R-EMPTYROW-01: [{}]為一列沒有主鍵之資料, 不是無數據
 //rulebook R-EMPTYOPT-01: 無數據時仍檢核選項
 //rulebook R-SAMEPK-01: save同批同主鍵依輸入次序套用, 以最後一筆為準
@@ -221,8 +221,7 @@ describe('unit-rowinput', function() {
                 await c.wo.insert({ id: 'a', name: 'n', meta: { x: 1 }, list: [{ m: 1 }] })
                 assert.deepEqual(await c.wo.save({ id: 'a', other: undefined }, { autoInsert }), [SAME])
                 assert.deepEqual(await c.wo.save({ id: 'a', name: 'n', other: undefined }, { autoInsert }), [SAME])
-                assert.deepEqual(await c.wo.save({ id: 'a', meta: { y: undefined } }, { autoInsert }), [SAME])
-                assert.deepEqual(await c.wo.save({ id: 'a', list: [{ k: undefined }] }, { autoInsert }), [SAME])
+                assert.deepEqual(await c.wo.save({ id: 'a', meta: { x: 1, y: undefined }, list: [{ m: 1, k: undefined }] }, { autoInsert }), [SAME])
                 assert.deepEqual(await c.wo.save({ id: 'a', name: undefined, meta: undefined, list: undefined }, { autoInsert }), [SAME])
                 assert.deepEqual(await c.raw(), [{ id: 'a', name: 'n', meta: { x: 1 }, list: [{ m: 1 }] }])
             })
@@ -260,19 +259,22 @@ describe('unit-rowinput', function() {
             assert.deepEqual(await c.raw(), [{ id: 'a', name: null, meta: { x: null }, other: null }])
         })
 
-        it('nested: the stored value of a key given as undefined stays, the other keys are merged', async function() {
+        it('nested: a key given as undefined is not stored and its stored value is not kept', async function() {
             let c = mk()
             await c.wo.insert({ id: 'a', meta: { x: 5, y: { p: 1 } }, keep: 1 })
-            assert.deepEqual(await c.wo.save({ id: 'a', meta: { x: undefined, y: { p: undefined, q: 2 }, z: { r: undefined } } }), [MOD])
-            assert.deepEqual(await c.raw(), [{ id: 'a', meta: { x: 5, y: { p: 1, q: 2 }, z: {} }, keep: 1 }])
+            let make = () => ({ id: 'a', meta: { x: undefined, y: { p: undefined, q: 2 }, z: { r: undefined } } })
+            assert.deepEqual(await c.wo.save(make()), [MOD])
+            assert.deepEqual(await c.wo.save(make()), [SAME])
+            assert.deepEqual(await c.raw(), [{ id: 'a', meta: { y: { q: 2 }, z: {} }, keep: 1 }])
         })
 
-        it('an array element given as undefined keeps the stored element, without one it is stored as null', async function() {
+        it('an array element given as undefined is stored as null, the stored element is not kept', async function() {
             let c = mk()
             await c.wo.insert({ id: 'a', list: [1, { m: 2 }] })
             assert.deepEqual(await c.wo.save({ id: 'a', list: [undefined, { m: undefined }, undefined, 4], hole: [1, , 3] }), [MOD]) // eslint-disable-line no-sparse-arrays
-            assert.deepEqual(await c.wo.save({ id: 'a', list: [undefined, undefined, undefined, undefined], hole: [undefined, undefined] }), [SAME])
-            assert.deepEqual(await c.raw(), [{ id: 'a', list: [1, { m: 2 }, null, 4], hole: [1, null, 3] }])
+            assert.deepEqual(await c.wo.save({ id: 'a', list: [undefined, {}, null, 4], hole: [1, undefined, 3] }), [SAME])
+            assert.deepEqual(await c.wo.save({ id: 'a', hole: [undefined, undefined] }), [MOD])
+            assert.deepEqual(await c.raw(), [{ id: 'a', list: [null, {}, null, 4], hole: [null, null] }])
         })
 
         it('a field of a class instance whose value is undefined is not stored, methods and inherited values do not matter', async function() {

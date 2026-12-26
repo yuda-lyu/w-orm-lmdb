@@ -6,8 +6,8 @@ import withWriteLock from './tools/withWriteLock.mjs'
 
 
 //規格出處: 建議w-orm-lmdb修正.md §2、§3, 帳本R-SAVE-01(save之option.merge)
-//merge僅嚴格等於false者為整筆覆寫(同一寫交易內完成, 不經刪除), 其餘維持現行深層合併
-//標記: [鎖定]=預設(合併)路徑之既有行為, 修前即綠; 其餘為merge:false新行為, 修前紅
+//merge僅嚴格等於false者為整筆覆寫(同一寫交易內完成, 不經刪除), 其餘為預設: 有給之欄整個取代, 未給之欄保留庫內之值(R-MERGETYPE-01)
+//標記: [鎖定]=預設路徑之行為, 其餘為merge:false之行為
 
 let url = './_db_save_merge'
 let seq = 0
@@ -73,7 +73,7 @@ describe('save-merge', function() {
             })
         })
 
-        //建議書§3: 陣列欄位整筆替換不殘留舊元素(合併路徑依索引逐元素合併而殘留)
+        //建議書§3: 陣列欄位整筆替換不殘留舊元素
         it('should replace array fields as a whole by save(merge:false)', async function() {
             await withWo(async(wo) => {
                 await wo.insert({ id: 'a2', tags: ['x', 'y', 'z'], rows: [{ k: 1, j: 1 }, { k: 2 }] })
@@ -190,31 +190,31 @@ describe('save-merge', function() {
             })
         })
 
-        //[鎖定] 預設合併: 子集且值相同合併後等同現值, 不寫入且保留其餘欄位
-        it('[lock] should keep merge semantic when option is omitted', async function() {
+        //[鎖定] 預設: 子集且值相同者套用後等同現值, 不寫入且保留其餘欄位; 給了之欄整個取代
+        it('[lock] should replace the given fields and keep the others when option is omitted', async function() {
             await withWo(async(wo) => {
                 await wo.insert({ id: 'b4', a: 1, b: 2, tags: ['x', 'y', 'z'] })
                 let rs1 = await wo.save({ id: 'b4', a: 1 })
                 assert.strict.deepStrictEqual(rs1, [r(1, 0, 0)])
                 let rs2 = await wo.save({ id: 'b4', tags: ['q'] })
                 assert.strict.deepStrictEqual(rs2, [r(1, 0, 1)])
-                assert.strict.deepStrictEqual(await wo.selectByPk('b4'), { id: 'b4', a: 1, b: 2, tags: ['q', 'y', 'z'] })
+                assert.strict.deepStrictEqual(await wo.selectByPk('b4'), { id: 'b4', a: 1, b: 2, tags: ['q'] })
             })
         })
 
         //[鎖定] merge:true與預設等價; 非布林值不啟用覆寫(僅嚴格false啟用)
         for (let [name, mv] of [['true', true], ['undefined', undefined], ['null', null], ['0', 0], ['empty string', ''], ['string false', 'false'], ['NaN', NaN]]) {
-            it(`[lock] should keep merge semantic when merge is ${name}`, async function() {
+            it(`[lock] should replace the given fields and keep the others when merge is ${name}`, async function() {
                 await withWo(async(wo) => {
                     await wo.insert({ id: 'b5', a: 1, b: 2, tags: ['x', 'y'] })
                     let rs = await wo.save({ id: 'b5', a: 9, tags: ['q'] }, { merge: mv })
                     assert.strict.deepStrictEqual(rs, [r(1, 0, 1)])
-                    assert.strict.deepStrictEqual(await wo.selectByPk('b5'), { id: 'b5', a: 9, b: 2, tags: ['q', 'y'] })
+                    assert.strict.deepStrictEqual(await wo.selectByPk('b5'), { id: 'b5', a: 9, b: 2, tags: ['q'] })
                 })
             })
         }
 
-        it('[lock] should keep merge semantic when option has other keys only or is empty', async function() {
+        it('[lock] should keep the fields not given when option has other keys only or is empty', async function() {
             await withWo(async(wo) => {
                 await wo.insert({ id: 'b6', a: 1, b: 2 })
                 await wo.save({ id: 'b6', a: 9 }, { autoInsert: false })
@@ -223,14 +223,14 @@ describe('save-merge', function() {
             })
         })
 
-        //option本身為null或非物件, 不得throw且維持合併(與merge:null是不同的格)
+        //option本身為null或非物件, 不得throw且同預設(與merge:null是不同的格)
         for (let [name, ov] of [['null', null], ['string', 'x'], ['number', 5], ['boolean false', false], ['array', [false]]]) {
-            it(`[lock] should keep merge semantic when option itself is ${name}`, async function() {
+            it(`[lock] should replace the given fields and keep the others when option itself is ${name}`, async function() {
                 await withWo(async(wo) => {
                     await wo.insert({ id: 'b7', a: 1, b: 2, tags: ['x', 'y'] })
                     let rs = await wo.save({ id: 'b7', a: 9, tags: ['q'] }, ov)
                     assert.strict.deepStrictEqual(rs, [r(1, 0, 1)])
-                    assert.strict.deepStrictEqual(await wo.selectByPk('b7'), { id: 'b7', a: 9, b: 2, tags: ['q', 'y'] })
+                    assert.strict.deepStrictEqual(await wo.selectByPk('b7'), { id: 'b7', a: 9, b: 2, tags: ['q'] })
                 })
             })
         }
@@ -441,7 +441,7 @@ describe('save-merge', function() {
 
     })
 
-    describe('batch level errors are the same as merge path', function() {
+    describe('batch level errors are the same as those of the default path', function() {
 
         for (let [name, opt] of [['merge:false', { merge: false }], ['default', {}]]) {
 

@@ -93,7 +93,7 @@ describe('event', function() {
         await woN.insert({ id: 'n1', a: 1 })
         evsN.length = 0
         await woN.insert({ id: 'n1', a: 2 }) //已存在, nInserted為0
-        await woN.save({ id: 'n1', a: 1 }) //合併後內容相同, 不寫入
+        await woN.save({ id: 'n1', a: 1 }) //套用後內容相同, 不寫入
         await woN.save({ id: 'n2' }, { autoInsert: false }) //不存在且不autoInsert
         await woN.del({ id: 'n-none' }) //主鍵未命中
         await woN.delAll({ zz: 'none' }) //條件無命中

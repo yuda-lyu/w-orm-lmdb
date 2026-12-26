@@ -130,7 +130,7 @@ describe('save', function() {
         vget[8] = rt
         vget[9] = await woKeep.selectByPk('k-none')
 
-        //只給部份欄位且值皆與現值相同, 合併後結果等同現值故不寫入, nModified須為0
+        //只給部份欄位且值皆與現值相同, 套用後等同現值故不寫入, nModified須為0
         await woKeep.insert({ id: 'k2', name: 'mary', value: 123 })
         rt = null
         // vans[12] = [{ n: 1, nInserted: 0, nModified: 0, ok: 1 }]
@@ -144,7 +144,7 @@ describe('save', function() {
         vget[12] = rt
         vget[13] = await woKeep.selectByPk('k2')
 
-        //只給部份欄位但值與現值不同, 合併後結果與現值不同故須寫入
+        //只給部份欄位但值與現值不同, 套用後與現值不同故須寫入
         rt = null
         // vans[14] = [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }]
         await woKeep.save({ id: 'k2', name: 'lucy' })
@@ -220,7 +220,7 @@ describe('save', function() {
         assert.strict.deepStrictEqual(vget[9], vans[9])
     })
 
-    //nModified須反映資料庫端是否真的寫入, 只給部份欄位且值皆相同者合併後等同現值, 不得回報已修改
+    //nModified須反映資料庫端是否真的寫入, 只給部份欄位且值皆相同者套用後等同現值, 不得回報已修改
     vans[12] = [{ n: 1, nInserted: 0, nModified: 0, ok: 1 }]
     it(`should get ${JSON.stringify(vans[12])} for save with partial fields of same value`, async function() {
         assert.strict.deepStrictEqual(vget[12], vans[12])

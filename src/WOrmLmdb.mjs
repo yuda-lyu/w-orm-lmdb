@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { isDeepStrictEqual } from 'util'
 import { open, ABORT, IF_EXISTS, keyValueToBuffer } from 'lmdb'
 // import mingo from 'mingo' //mingo內未更新import寫法, 會導致ERR_UNSUPPORTED_DIR_IMPORT, 故須改用require引入使用
 import mingo from './reqMingo.js'
@@ -7,8 +8,6 @@ import size from 'lodash-es/size.js'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import map from 'lodash-es/map.js'
-import merge from 'lodash-es/merge.js'
-import isEqual from 'lodash-es/isEqual.js'
 import cloneDeep from 'lodash-es/cloneDeep.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import isarr from 'wsemi/src/isarr.mjs'
@@ -33,8 +32,7 @@ import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
 import cloneRows from './cloneRows.mjs'
 import hasRows from './hasRows.mjs'
 import dropUndefined from './dropUndefined.mjs'
-import mergeRow from './mergeRow.mjs'
-import viewsToBytes from './viewsToBytes.mjs'
+import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
 
 
 /**
@@ -96,8 +94,8 @@ import viewsToBytes from './viewsToBytes.mjs'
  * 2. insert、insertBulk、save之值為undefined之欄視為未給：不存入該鍵(含巢狀物件內之鍵)，陣列內之undefined元素存為null；save既有之列保留庫內之值且不計為變更，須清空者給null；
  * 3. [{}]為一列沒有主鍵之資料：insert、insertBulk、save補id後寫入(autoGenPk為false者整批reject)，del該筆ok為0；[]、{}、[null]等無數據者回空結果，惟insert與save之option不可讀者仍整批reject；
  * 4. save同批內id相同者依輸入次序套用，以最後一筆為準；
- * 5. save更新既有之列時，庫內值與新值皆為一般物件或皆為陣列者往內合併，其餘以新值整個取代；存入後之內容與庫內相同者不寫入，nModified為0；
- * 6. 型別陣列、DataView與ArrayBuffer以位元組存入，讀回為Buffer(不論深度)。
+ * 5. save更新既有之列時，有給之欄以新值整個取代，不分純量、陣列、物件，不往內合併；只要改物件欄之部分鍵者，先讀出再整欄寫回；存入後之內容與庫內相同者不寫入，nModified為0；option.merge為false者整筆覆寫；
+ * 6. 型別陣列、DataView、ArrayBuffer與SharedArrayBuffer以位元組存入，讀回為Buffer(不論深度)；含Blob(含File)者，insert、insertBulk、save皆整批reject而不寫入任何一筆(can not <入口> by data[k] which contains a Blob)。
  *
  * 一致性備份(w-orm-lmdb專屬擴充，系列其他後端無對應函數): backup(fpTar, { compact })以LMDB環境複製產生某一提交點之完整快照，服務運行中(本程序或另一程序寫入)亦一致，詳見backup之說明與README。
  *
@@ -626,16 +624,36 @@ function WOrmLmdb(opt = {}) {
         return n >= 0 && n <= maxKeySize
     }
 
-    //toStored, 實際交給編碼器之列: 去除值為undefined之欄(R-UNDEF-01), 型別陣列與DataView換為其位元組(R-VIEWBYTES-01); 不改寫輸入
+    //toStored, 實際交給編碼器之列: 去除值為undefined之欄(R-UNDEF-01), 型別陣列與DataView換為其位元組(R-VIEWBYTES-01), 含Blob者拋出errBlob; 不改寫輸入
     let toStored = (v) => {
         return viewsToBytes(dropUndefined(v))
+    }
+
+    //getBlobMsg, 第k筆含Blob之整批性錯誤之訊息(R-VIEWBYTES-01), 固定詞彙而不回顯值, 供insert、insertBulk與save共用
+    let getBlobMsg = (fnName, k) => {
+        return `can not ${fnName} by data[${k}] which contains a Blob`
+    }
+
+    //procBlob, 供save於任何寫入之前檢查各筆不含Blob, 任一筆含之即拋出為整批性錯誤; 只取自有可列舉欄位, 同其後實際寫入者
+    //其餘之拋錯(如toJSON拋錯)不在此回報, 由該筆之寫入以既有通道回報(該筆ok為0)
+    let procBlob = (data, fnName) => {
+        each(data, function(v, k) {
+            try {
+                toStored({ ...v })
+            }
+            catch (err) {
+                if (err === errBlob) {
+                    throw mkErr(getBlobMsg(fnName, k))
+                }
+            }
+        })
     }
 
     //procWritable, 供insert與insertBulk於任何寫入之前檢查各筆可寫入, 任一筆不可寫入即拋出為整批性錯誤而不寫入任何一筆
     //1.主鍵經lmdb之鍵編碼後之位元組數不可超過maxKeySize: 超過者lmdb於寫入呼叫內同步拋錯, insert一次排入多筆條件寫入,
     //  拋錯前已排入者仍於其後提交(部份寫入且reject當下不可見); 壞鍵為該事件迴圈之第一筆寫入時, lmdb-js之close()不等候其已排程之批次,
     //  該批次於關閉後啟動寫入而拋出未捕捉例外, 行程崩潰
-    //2.數據須可被編碼(如Symbol、超出64位元之BigInt、循環參照不可編碼): 編碼同樣於寫入呼叫內同步執行, 理由同上
+    //2.數據須可被編碼(如Symbol、超出64位元之BigInt、循環參照不可編碼): 編碼同樣於寫入呼叫內同步執行, 理由同上; 不得含Blob, 編碼器會存為空物件而不報錯
     //訊息以lmdb或編碼器之原訊息為後綴, 與lmdb原本拋出者一致而可辨識
     //回傳各筆實際寫入之列(見toStored), 檢查與寫入皆用同一份; 輸入之data不被改寫, 供事件使用; 主鍵一律取自data(列之toJSON所回者可不含主鍵)
     let procWritable = (data, fnName) => {
@@ -649,6 +667,9 @@ function WOrmLmdb(opt = {}) {
                 client.encoder.encode(row)
             }
             catch (err) {
+                if (err === errBlob) {
+                    throw mkErr(getBlobMsg(fnName, k))
+                }
                 //訊息後綴為編碼器之原訊息(外來值), 經diag.mask後與固定前綴組成本套件之錯誤
                 throw mkErr(`can not ${fnName} by data[${k}], ${outMsg(err)}`)
             }
@@ -656,15 +677,19 @@ function WOrmLmdb(opt = {}) {
         })
     }
 
-    //isSameStored, 兩列存入後之內容是否相同(R-UNDEF-01、R-VIEWBYTES-01): 值為undefined之欄不會存入, 型別陣列與DataView以位元組存入, 故兩側皆先經toStored再比對;
-    //現值亦須去除: 舊版所寫入之列可含值為undefined之欄, 此等列於其他內容相同時不改寫, 於下一次實際寫入時去除;
-    //讀取拋錯者(未被cloneDeep複製之物件上之存取器)視為不同, 由其後之寫入以既有通道回報
+    //toRead, 列存入後讀回之內容; encode回傳者為編碼器重複使用之緩衝區, 複製後才解碼
+    let toRead = (v) => {
+        return client.encoder.decode(Buffer.from(client.encoder.encode(toStored(v))))
+    }
+
+    //isSameStored, 兩列存入後之內容是否相同(R-SAMESTORED-01): 兩者相同即止, 否則以待寫入者存入後讀回之內容比對,
+    //編碼器會改變之值(Set、RegExp、類別實例、負零、型別陣列等)同值再存才不計為變更;
+    //兩側皆再經toStored去除值為undefined之欄: 舊版所寫入之列可含之, 此等列於其他內容相同時不改寫, 於下一次實際寫入時去除;
+    //不用lodash之isEqual: 其不分Map之鍵值互換與Map內陣列之次序, 且遇自有鍵__wrapped__拋錯;
+    //讀取拋錯或不能編碼者視為不同, 由其後之寫入以既有通道回報
     let isSameStored = (vm, vv) => {
-        if (isEqual(vm, vv)) {
-            return true
-        }
         try {
-            return isEqual(toStored(vm), toStored(vv))
+            return isDeepStrictEqual(vm, vv) || isDeepStrictEqual(toStored(toRead(vm)), toStored(vv))
         }
         catch (err) {
             return false
@@ -1099,18 +1124,18 @@ function WOrmLmdb(opt = {}) {
     /**
      * 儲存數據
      *
-     * 預設以主鍵為準將輸入深層合併進既有數據(未給之欄位保留，值為undefined者視為未給，陣列欄位依索引逐元素合併)，無法刪除欄位；
-     * option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內以輸入整筆取代既有數據，舊數據中不在輸入內(含值為undefined)之鍵不保留，陣列欄位整筆替換，
+     * 預設以主鍵為準更新既有數據：有給之欄位以新值整個取代，不分純量、陣列、物件，不往內合併；未給之欄位(含值為undefined者)保留，故無法刪除欄位；
+     * option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內以輸入整筆取代既有數據，舊數據中不在輸入內(含值為undefined)之鍵不保留，
      * 不經刪除故無[刪後插前]之空窗，寫入失敗(如數據無法序列化)時原數據仍在。merge為w-orm-lmdb之選項，系列其他後端未提供。
      * 存入內容為輸入經LMDB編碼器往返後之結果，型別與欄名之保真範圍同insert與預設save(如Set讀回為陣列，自有欄名__proto__與__proto_會併為一鍵)
-     * 比對、合併與寫入皆只用各筆最外層之自有可列舉欄位：類別實例等之原型上之欄位不存入，亦不影響[內容相同不寫入]之判定
+     * 比對與寫入皆只用各筆最外層之自有可列舉欄位：類別實例等之原型上之欄位不存入，亦不影響[內容相同不寫入]之判定
      *
      * @memberOf WOrmLmdb
      * @param {Object|Array} data 輸入數據物件或陣列；id給了而非字串者該筆ok為0並附err(invalid id: not a string at [data[k].id])而不替換為新主鍵，id為繼承(原型鏈上)或自有不可列舉者視為未帶(autoGenPk為true補新主鍵、為false整批reject，不以繼承值覆寫同值之既有列)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
      * @param {Object} [option={}] 輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器者同樣轉固定詞彙(invalid option.<鍵>: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)
      * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true；僅嚴格給false才不插入，其餘值(含null、0、''、NaN)一律視同true。merge為false時同樣適用，已有數據者不受影響
-     * @param {boolean} [option.merge=true] 輸入已有數據時是否將輸入深層合併進既有數據，預設為true；僅嚴格給false才改為整筆覆寫(存入者恰為該筆輸入之內容)，其餘值(含null、0、'false')一律視同true。覆寫時[內容相同不寫入]之基準為輸入與既有數據相同
-     * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列，各筆為{n,nInserted,nModified,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗者(如主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、須插入而主鍵超過上述上限、數據無法序列化)ok為0並附err，reject回傳錯誤訊息；數據元素非物件等整批性錯誤於任何寫入之前reject；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已處理之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
+     * @param {boolean} [option.merge=true] 輸入已有數據時是否保留輸入未給之欄位，預設為true(有給之欄位整個取代，未給者保留)；僅嚴格給false才改為整筆覆寫(存入者恰為該筆輸入之內容)，其餘值(含null、0、'false')一律視同true。覆寫時[內容相同不寫入]之基準為輸入與既有數據相同
+     * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列，各筆為{n,nInserted,nModified,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗者(如主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、須插入而主鍵超過上述上限、數據無法序列化)ok為0並附err，reject回傳錯誤訊息；數據元素非物件、含Blob等整批性錯誤於任何寫入之前reject；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已處理之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
      */
     async function save(data, option = {}) {
 
@@ -1129,7 +1154,7 @@ function WOrmLmdb(opt = {}) {
 
         //autoInsert與isOverwrite, option為呼叫端給的值: option不可讀(已撤銷之Proxy等)或其成員為拋錯之存取器者依原失敗通道(error事件恰一次且data為null後reject, 不寫入)以固定詞彙拒絕(R-READABLE-01, 全族口徑A1與A2);
         //二者皆只有嚴格等於false者才改變預設行為, 其餘(未給、true與非布林值)一律用預設, 不讀取其內容:
-        //autoInsert: false者不插入; isOverwrite: option.merge為false者為整筆覆寫, 其餘維持深層合併;
+        //autoInsert: false者不插入; isOverwrite: option.merge為false者為整筆覆寫, 其餘只取代有給之欄;
         //選項取值拋錯屬整批性錯誤而先發出error事件(T10.3), 且於任何寫入之前
         let autoInsert = true
         let isOverwrite = false
@@ -1169,6 +1194,9 @@ function WOrmLmdb(opt = {}) {
             //check id
             data = procPk(data, 'save')
 
+            //check Blob, 任一筆含Blob者整批reject, 須於任何寫入之前完成
+            procBlob(data, 'save')
+
             //msgs, 各筆主鍵(併入NUL)與資料之良構檢核結果(合格者為null), 於任何讀取與寫入之前完成, 只用上方cloneDeep之複本;
             //save為逐筆函數, 不合格者僅該筆失敗(ok為0並附err), 同批其他筆照常處理
             let msgs = map(data, function(v, k) {
@@ -1191,9 +1219,17 @@ function WOrmLmdb(opt = {}) {
                         throw mkErr(msgs[k])
                     }
 
-                    //vo, 只含v之自有可列舉欄位之淺複本(自有存取器已於cloneDeep轉為資料屬性), 其後之比對、合併、寫入一律用之:
-                    //v保留原型, 而merge(keysIn)會讀到原型上之欄位, isEqual會因建構函數不同而判為不同, 編碼器會改存原型上toJSON之結果
+                    //vo, 只含v之自有可列舉欄位之淺複本(自有存取器已於cloneDeep轉為資料屬性), 其後之比對與寫入一律用之:
+                    //v保留原型, 編碼器會改存原型上toJSON之結果
                     let vo = { ...v }
+
+                    //vIn, 有給之欄: vo去除值為undefined者(R-MERGETYPE-01)
+                    let vIn = Object.fromEntries(Object.entries(vo).filter((e) => e[1] !== undefined))
+
+                    //getNew, 寫入後之列: 覆寫為待寫入物件本身(現值中不在其內之鍵不保留); 否則有給之欄以新值整個取代, 未給之欄保留現值
+                    let getNew = (cur) => {
+                        return isOverwrite ? vo : { ...cur, ...vIn }
+                    }
 
                     //快速路徑, 先不開寫交易直接預讀, 內容相同者本就不須寫入, 可省去開啟寫交易之成本
                     //預讀值縱使已被其他寫入者更動而過期亦不影響正確性, 因內容相同時本次save等價於無操作,
@@ -1213,10 +1249,10 @@ function WOrmLmdb(opt = {}) {
                         }
                         vp = undefined
                     }
-                    //內容相同之判定基準隨merge而異: 合併為[合併後結果與現值相同], 覆寫為[待寫入物件與現值相同];
-                    //覆寫不可沿用合併之基準, 否則輸入為現值之子集(欲刪鍵)時會被誤判為無須寫入
-                    if (iseobj(vp) && isSameStored(isOverwrite ? vo : mergeRow(vp, vo), vp)) {
-                        //合併後(覆寫為待寫入物件)與現值相同不須寫入, 惟已命中v.id故n為1
+                    //內容相同之判定基準為[寫入後之列與現值相同], 隨merge而異(見getNew):
+                    //覆寫不可保留未給之欄, 否則輸入為現值之子集(欲刪鍵)時會被誤判為無須寫入
+                    if (iseobj(vp) && isSameStored(getNew(vp), vp)) {
+                        //寫入後之列與現值相同不須寫入, 惟已命中v.id故n為1
                         return {
                             n: 1,
                             nInserted: 0,
@@ -1229,7 +1265,7 @@ function WOrmLmdb(opt = {}) {
                     let existed = false
                     let updated = false
 
-                    //transaction, 由LMDB於同一寫交易內原子完成[查找v.id]與[合併寫入],
+                    //transaction, 由LMDB於同一寫交易內原子完成[查找v.id]與[取代寫入],
                     //併發時不會有兩方各自讀到同一舊值再各自寫入而導致遺失更新
                     //注意: 回調函數須為同步函數, client.get於寫交易內為同步取值, 不可使用await,
                     //若將client.get或client.put置於await之後, 該操作會逸出本交易而失去原子性
@@ -1245,31 +1281,28 @@ function WOrmLmdb(opt = {}) {
                         if (existed) {
                             //已存在v.id
 
-                            //vm, 寫入後之結果: 合併為合併後之結果; 覆寫為待寫入物件本身(舊記錄中不在其內之鍵不保留, 陣列欄位整筆替換),
-                            //覆寫由同一寫交易內之put直接取代, 不經刪除, 故無[刪後插前]之空窗, put失敗(如數據無法序列化)時交易中止而原記錄仍在
-                            //合併路徑: vIn為以merge(lodash)讀取vo一次所得之純資料物件, 檢核之並以之合併, 故檢查之值即合併之值; 不合格者交易中止, 該筆ok為0:
-                            //入口之檢核會讀到原型上之存取器, 其被讀取時可改寫自有欄位, 故入口所檢核者與此處合併者未必相同;
+                            //未覆寫者再檢核一次, 令檢查之值即寫入之值; 不合格者交易中止, 該筆ok為0:
+                            //入口之檢核會讀到原型上之存取器, 其被讀取時可改寫自有欄位, 故入口所檢核者與此處寫入者未必相同;
                             //只檢核來自輸入者(vIn), 不檢核現值vv之既有內容
-                            let vm = vo
                             if (!isOverwrite) {
-                                let vIn = merge({}, vo)
                                 let eIn = chkOrmData(vIn, { root: `data[${k}]` })
                                 if (eIn !== null) {
                                     throw mkErr(`invalid data: ${eIn.reason} at [${eIn.path}]`)
                                 }
-                                //只有兩者皆為一般物件或皆為陣列時往內合併, 其餘以新值取代(見mergeRow, R-MERGETYPE-01)
-                                vm = mergeRow(vv, vIn)
                             }
 
-                            //判定基準為[寫入後結果與現值相同], 而非[待寫入物件與現值全等],
-                            //令nModified忠實反映資料庫端是否真的寫入, 合併時僅給部份欄位且值皆相同者不應回報已修改
+                            //vm, 寫入後之列, 由同一寫交易內之put直接取代, 不經刪除, 故無[刪後插前]之空窗, put失敗(如數據無法序列化)時交易中止而原記錄仍在
+                            let vm = getNew(vv)
+
+                            //判定基準為[寫入後之列與現值相同], 而非[待寫入物件與現值全等],
+                            //令nModified忠實反映資料庫端是否真的寫入, 僅給部份欄位且值皆相同者不應回報已修改
                             if (isSameStored(vm, vv)) {
                                 //寫入後與現值相同不須寫入
                             }
                             else {
                                 //寫入後與現值不同須更新
 
-                                //put, 經toStored, 須於合併之後: 先去除undefined會把陣列內者改為null而蓋掉既有元素
+                                //put, 經toStored
                                 client.put(v.id, toStored(vm))
 
                                 updated = true

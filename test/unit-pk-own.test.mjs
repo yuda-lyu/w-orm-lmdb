@@ -422,10 +422,10 @@ describe('pk own enumerable only', function() {
             })
         }
 
-        //save更新既有列: 比對、合併、寫入只用自有可列舉欄位, 原型上之欄位不存入亦不影響內容相同之判定(R-SAVE-01)
+        //save更新既有列: 比對與寫入只用自有可列舉欄位, 原型上之欄位不存入亦不影響內容相同之判定(R-SAVE-01)
         let upds = [
-            { name: 'merge, own field changed', a: 2, opt: undefined, nModified: 1 },
-            { name: 'merge, own fields same as stored', a: 1, opt: undefined, nModified: 0 },
+            { name: 'default, own field changed', a: 2, opt: undefined, nModified: 1 },
+            { name: 'default, own fields same as stored', a: 1, opt: undefined, nModified: 0 },
             { name: 'merge: false, own fields same as stored', a: 1, opt: { merge: false }, nModified: 0 },
             { name: 'merge: false, own field changed', a: 2, opt: { merge: false }, nModified: 1 },
         ]

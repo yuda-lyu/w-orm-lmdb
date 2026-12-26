@@ -40,7 +40,7 @@ Within one process, `insert`, `insertBulk`, `save`, `del` and `delAll` are safe 
 
 - `insert` uses LMDB's conditional write (`ifNoExists`), so the "check the key is absent" and "write" steps happen inside one write transaction. Concurrent `insert` calls on the same id produce exactly one `nInserted: 1`; the rest report `nInserted: 0`. All rows of one call are committed in the same transaction: either all of its new rows are written or none is, and a reader never sees only some of them. If the process ends after that commit but before the call returns, calling again is safe for rows that carry their own `id` (they already exist and are skipped); rows whose `id` was generated (`autoGenPk`) would be inserted a second time under another `id`, so give the rows an `id` yourself when a call may have to be repeated.
 - `insertBulk` checks and writes all rows of one call inside one write transaction. If any `id` already exists, or appears twice in the call, the call rejects and nothing is written.
-- `save` wraps its read-merge-write inside an LMDB write transaction, so concurrent `save` calls on the same id never lose an update. The rows of one call are committed one by one.
+- `save` wraps its read and write inside an LMDB write transaction, so concurrent `save` calls on the same id never lose an update. The rows of one call are committed one by one.
 - `del` deletes a row only if it still exists at that moment. When several calls delete the same row at the same time, exactly one of them reports `nDeleted: 1` and the others report `{ n: 0, nDeleted: 0, ok: 1 }` (as long as nobody inserts that `id` again in between). The rows of one call are deleted one by one, so when the call rejects halfway (for example because of `close()`), the rows before that point are already deleted.
 - `delAll` looks up the matching rows, then checks each of them again and deletes it inside one write transaction. A row that another call has changed so that it no longer matches is kept, `nDeleted` counts only the rows this call deleted, and if the call rejects, nothing was deleted. **Limitation**: rows that are added, or changed so that they match, after the call has started are not guaranteed to be deleted. Call `delAll` again after those writes have finished if they must go too.
 
@@ -59,7 +59,7 @@ What that means in practice when two processes write concurrently:
 
 - `nInserted`, `nModified` and `nDeleted` can be over-reported, and what is said above about `del` and `delAll` is not guaranteed. Code that treats `nInserted === 1` as "this record is new" — to trigger a notification, an AI call, or any other expensive downstream action — may fire more than once for the same record.
 - When two processes create the same id at the same instant, both may report success and only one of the two payloads is kept.
-- `save` may lose an update, keeping only one side of two concurrent merges.
+- `save` may lose an update, keeping only one side of two concurrent updates.
 - Key uniqueness and record count stay correct, and records that already exist are never overwritten. The database is not left structurally inconsistent.
 
 If your deployment needs more than one process, serialize writes yourself: keep a single writer process, or guard writes with a cross-process lock (a lock file, or a queue).
@@ -76,9 +76,9 @@ Measured on Windows 11 with `lmdb-js` 3.5.6, 100 runs per case: without the rese
 
 ### Rows that cannot be written are rejected before anything is written
 
-A primary key (`id`) may take at most 1978 bytes once encoded as an LMDB key: its UTF-8 bytes, plus one byte when the first character code is below 28. `insert` and `insertBulk` check every row before writing anything. If any row has a longer key, a value that cannot be serialized (such as a `Symbol`, a `BigInt` beyond 64 bits, or a circular reference), or is not an object (such as an array, `Date`, `Map` or `Set`), the whole call rejects and nothing is written. The message names the row, for example `can not insert by data[1], Key size is larger than the maximum key size (1978)`.
+A primary key (`id`) may take at most 1978 bytes once encoded as an LMDB key: its UTF-8 bytes, plus one byte when the first character code is below 28. `insert` and `insertBulk` check every row before writing anything. If any row has a longer key, a value that cannot be serialized (such as a `Symbol`, a `BigInt` beyond 64 bits, or a circular reference), a `Blob` at any depth, or is not an object (such as an array, `Date`, `Map` or `Set`), the whole call rejects and nothing is written. The message names the row, for example `can not insert by data[1], Key size is larger than the maximum key size (1978)`.
 
-`save` handles a row whose key is too long, or whose value cannot be serialized, as a failure of that row only: that row gets `ok: 0` with `err`, and the other rows are saved. `selectByPk`, `del` and the lookups inside `save` treat a key that is too long as not found, because such a key cannot exist.
+`save` handles a row whose key is too long, or whose value cannot be serialized, as a failure of that row only: that row gets `ok: 0` with `err`, and the other rows are saved. A row that is not an object, or that holds a `Blob`, rejects the whole call of `save` too. `selectByPk`, `del` and the lookups inside `save` treat a key that is too long as not found, because such a key cannot exist.
 
 ### Consistent backup: `backup(fpTar, { compact })` (一致性備份)
 
@@ -100,6 +100,32 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: large database with non-stop writes**: when the database is fairly large and writes arrive without any pause while the backup runs (for example a loop that keeps committing as fast as it can), the backup can stall for a long time. Measured with a database of about 12MB and a continuous write load of over a hundred batches per second, a backup occasionally ran for more than 100 seconds; plain `lmdb-js` `db.backup` shows the same behaviour, so it comes from the LMDB layer and not from `WOrmLmdb`. While the backup is stalled the writes are not blocked, and `close()` keeps waiting for the backup (see above). Let the writes pause now and then during a backup, or back up when fewer writes are coming in.
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
+
+### Breaking changes (破壞性變更: `save` replaces a given field as a whole, `SharedArrayBuffer` and `Blob`)
+
+Applies to the release after 1.0.124. There is no transition period and no option for the old behavior. The current rules are under "`save` replaces the given fields" and "Binary values" below.
+
+- **`save` replaces every field that the row gives as a whole and no longer merges into objects and arrays** (the same in every `w-orm-*` package)
+    - Before: a stored object was merged by key and a stored array by index. With `conf: { theme: 'dark', size: 12 }` stored, `save({ id, conf: { size: 14 } })` kept `theme`. With `tags: ['a', 'b', 'c']` stored, `save({ id, tags: ['a'] })` and `save({ id, tags: [] })` changed nothing and reported `nModified: 0`.
+    - Now: `conf` is `{ size: 14 }` and `tags` is `['a']` or `[]`, with `nModified: 1` and without an error. A key inside the given object, or an element of the given array, whose value is `undefined` does not keep the stored one either: the key is not stored and the element is `null`. Fields that the row does not give are kept as before, and `merge: false` is unchanged.
+    - Affected: code that gives only some keys of an object field, such as `save({ id, conf: { size: 14 } })`.
+    - What to do: read the row and write the whole field back: `let u = (await w.select({ id }))[0]; await w.save({ id, conf: { ...u.conf, size: 14 } })`.
+- **A `SharedArrayBuffer` is stored as its bytes and reads back as a `Buffer`**
+    - Before: it was stored as `{}`, without its content.
+    - Now: the same as an `ArrayBuffer`.
+    - What to do: save such rows again from their source.
+- **A `Blob` (also a `File`) rejects the whole call**
+    - Before: it was stored as `{}`, without its content and without an error.
+    - Now: `insert`, `insertBulk` and `save` reject with `can not <insert|insertBulk|save> by data[<k>] which contains a Blob` when a row holds one at any depth. Nothing is written, and one `error` event is emitted before the rejection.
+    - What to do: store its bytes, `Buffer.from(await blob.arrayBuffer())`.
+- **`save` compares the given row with the stored one by what it reads back as**
+    - Before: a row that differed only inside a `Map`, by the order of an array or by the two sides of an entry, counted as unchanged and was not written. A row with a `Set`, a `RegExp`, an `Error`, a class instance or a function was written again each time and reported `nModified: 1`. A row whose stored or given value has an own key named `__wrapped__` failed with `ok: 0`.
+    - Now: the first is written with `nModified: 1`, the second reports `nModified: 0`, and the third is saved.
+    - What to do: nothing, unless you count `nModified`. A row with a `Map` that was not updated before: save it again.
+- **An own key named `__proto__` whose value is an object or an array is stored when `save` updates a row**
+    - Before: it was left out, although a new row stored it.
+    - Now: the same as for a new row (it reads back as `__proto_`).
+    - What to do: nothing, unless you use such a key.
 
 ### Breaking changes (破壞性變更: rows and fields that are not given)
 
@@ -128,7 +154,7 @@ Applies to the release after 1.0.123, and is the same in every `w-orm-*` package
 
 ### Breaking changes (破壞性變更: binary values, and `save` with a different kind of value)
 
-Applies to the release after 1.0.123. There is no transition period and no option for the old behavior. The current rules are under "Binary values" and "`save` merges by default" below.
+Applies to the release after 1.0.123. There is no transition period and no option for the old behavior. The current rules are under "Binary values" and "`save` replaces the given fields" below.
 
 - **A typed array or a `DataView` is stored as its bytes and reads back as a `Buffer`**
     - Before: a typed array with elements larger than one byte, and a `DataView`, did not read back with the content that was given. A `BigInt64Array` or `BigUint64Array` was refused.
@@ -136,7 +162,7 @@ Applies to the release after 1.0.123. There is no transition period and no optio
     - What to do: save such rows again from their source, and build the typed array from the bytes when you read it (see "Binary values").
 - **`save` with a value of another kind than the stored one replaces it**
     - Before: the two were mixed, or the stored value was kept. For example a stored array stayed as it was when the new value is an object, and a stored `Date`, `Buffer` or `Map` stayed as it was when the new value is an object. A `Buffer` or a typed array given for a stored `Buffer` was stored as an array of numbers that could still hold elements of the stored one.
-    - Now: the new value replaces the stored one. Two plain objects are still merged by key, and two arrays by index.
+    - Now: the new value replaces the stored one. After 1.0.124 this holds for two objects and for two arrays as well (see above).
     - What to do: nothing, unless you relied on the old result.
 - **`save` reports `nModified: 0` when a binary value has the same bytes as the stored one**
     - Before: a row with an `ArrayBuffer`, or with a `Uint8Array` or `Buffer` inside an array, was written again each time and reported `nModified: 1`. The same applies to an object with a `toJSON` method, such as a `URL`.
@@ -238,21 +264,29 @@ The same snippet also finds rows written earlier whose id contains a NUL charact
 
 Known limitations: a `String` wrapper object (`new String('...')`) is checked as a string value but is not unwrapped; `toJSON` or other custom serialization output is not checked.
 
-### `save` merges by default; `save(data, { merge: false })` overwrites the whole record
+### `save` replaces the given fields; `save(data, { merge: false })` overwrites the whole record
 
-By default `save` deep-merges each row into the existing record with the same `id`: fields that the row does not give (a field whose value is `undefined` counts as not given) are kept, nested plain objects are merged by key, array fields are merged element by element, and there is no way to remove a field. Any other pair of values is not merged: the new value replaces the stored one, for example an object given for a stored array, or a `Date`, `Buffer` or `Map` given for any stored value. To replace a record as a whole, pass `merge: false`:
+By default `save` applies each row to the existing record with the same `id`: a field that the row gives replaces the stored field as a whole, whether its value is a scalar, an array or an object, and a field that the row does not give (a field whose value is `undefined` counts as not given) is kept. Nothing is merged into the stored value, and there is no way to remove a field. To change one key of an object field, read the row and give the whole field:
+
+```alias
+let u = (await wo.select({ id: 'u1' }))[0]
+await wo.save({ id: 'u1', conf: { ...u.conf, size: 14 } })
+```
+
+To replace a record as a whole, pass `merge: false`:
 
 ```alias
 await wo.save({ id: 'u1', name: 'peter' }, { merge: false })
 ```
 
-- The record that ends up stored is exactly the row you passed, without the fields whose value is `undefined`, as encoded by LMDB (the fidelity is the same as for `insert` and the default `save`: for example a `Set` reads back as an array, and the own keys `__proto__` and `__proto_` collapse into one). Keys of the old record that the row does not have are gone, array fields are replaced as a whole, and nested objects are not merged.
+- The record that ends up stored is exactly the row you passed, without the fields whose value is `undefined`, as encoded by LMDB (the fidelity is the same as for `insert` and the default `save`: for example a `Set` reads back as an array, and the own keys `__proto__` and `__proto_` collapse into one). Keys of the old record that the row does not have are gone.
 - The overwrite is a single `put` inside the same LMDB write transaction that `save` already uses; there is no delete step. There is therefore no window in which the record is missing, a concurrent reader sees either the old or the new whole record, and if the write fails (for example the value cannot be serialized) the transaction is aborted and the old record is still there. Do not emulate this with `del` followed by `insert`: that is two writes, and a failure or a concurrent `insert` in between loses or replaces data.
-- `merge` takes effect only when it is exactly `false`. Omitted, `true` or any other value keeps the default deep merge, because an overwrite discards data.
+- `merge` takes effect only when it is exactly `false`. Omitted, `true` or any other value keeps the default, because an overwrite discards the fields that the row does not give.
 - `autoInsert` works the same way: when the id does not exist, `autoInsert: true` (default) inserts the row, `autoInsert: false` writes nothing and the result is `{ n: 0, nInserted: 0, nModified: 0, ok: 1 }`. Like `merge`, it takes effect only when it is exactly `false`; any other value means the default `true`. `autoInsert` has no effect on a record that already exists.
-- With or without `merge: false`, only the own enumerable fields of the row are compared, merged and stored. Fields on its prototype (for example those of a class) are not.
+- With or without `merge: false`, only the own enumerable fields of the row are compared and stored. Fields on its prototype (for example those of a class) are not.
 - Result shape, ordering, per-row failure (`ok: 0` with `err`, without rejecting), batch-level errors and events (`insert` for an inserted row, then one `change` with mode `save`, `error` per failed row) are the same as the default `save`.
 - "Unchanged" is judged against the row itself: if the row equals the existing record, nothing is written and `nModified` is `0`. A row that is a subset of the existing record is a change (it removes keys) and `nModified` is `1`.
+- With or without `merge: false`, the comparison is made against what the row reads back as after it is stored, so a value that the encoder changes (`Set`, `RegExp`, `Error`, a class instance, `-0`, a function) is unchanged when it is saved again. Every difference counts, including the order of an array and of a `Set`, and the two sides of a `Map` entry. Only the order of the keys of an object, and of the entries of a `Map`, does not.
 - `merge` is an option of `w-orm-lmdb`; the other `w-orm-*` backends do not provide it.
 
 ### Condition (`find`) whitelist (條件(find)白名單)
@@ -341,8 +375,8 @@ These rules apply to `insert`, `insertBulk`, `save` and `del`, and are the same 
 |---|---|
 | The same object several times in one call without an `id`, such as `insert([row, row])` | One row for each occurrence, each with its own generated `id`. Your object is not changed. With an `id` they are rows with the same `id`: `insert` skips the later ones, `insertBulk` rejects the whole call, `save` applies them in order |
 | A field whose value is `undefined` | Not given. A new row is stored without the key. For an existing row `save` keeps the stored value and does not count the field as a change; with `merge: false` the field is removed, like any other field that the row does not have. Give `null` to clear a field |
-| A key inside a nested object whose value is `undefined` | The same, at any depth. `save` merges deeply, so the stored nested key keeps its value |
-| `undefined`, or a hole, in an array | The position is kept and stored as `null`. When `save` merges into a stored array, an element that already exists at that index is kept |
+| A key inside a nested object whose value is `undefined` | Not stored, at any depth. The object that `save` gives replaces the stored field as a whole, so a stored nested key of the same name is not kept |
+| `undefined`, or a hole, in an array | The position is kept and stored as `null`, also when `save` updates a stored array: the element that was stored at that index is not kept |
 | `[{}]`: the only element is an object without enumerable fields | One row without a primary key. `insert`, `insertBulk` and `save` write it with a generated `id` (with `autoGenPk: false` the whole call rejects); `del` gives `ok: 0` for it |
 | No data: `[]`, `{}`, `[null]`, `['']`, `[NaN]`, `[[]]`, and anything that is neither an object nor an array | Nothing is written and no event is emitted. `insert` and `insertBulk` resolve `{ n: 0, nInserted: 0, ok: 1 }` (`insert` with `returnList: true` resolves `[]`), `save` and `del` resolve `[]`. An `option` of `insert` or `save` that throws when it is read still rejects the call |
 | Rows with the same `id` in one call of `save` | Applied in the order given, so the last one wins. A field that a later row does not give keeps what the earlier row wrote |
@@ -357,15 +391,17 @@ An entry of a `Map` whose value is `undefined` is not stored either, and an `und
 |---|---|---|---|
 | `Buffer`, `Uint8Array` | `Buffer` | yes | `0` |
 | `Uint8ClampedArray`, `Int8Array`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float16Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`, `DataView` | `Buffer` | yes | `0` |
-| `ArrayBuffer` | `Buffer` | yes | `0` |
-| `SharedArrayBuffer`, `Blob` | `{}` | no, the content is not stored | `1` |
+| `ArrayBuffer`, `SharedArrayBuffer` | `Buffer` | yes | `0` |
+| `Blob`, `File` | not stored: the whole call rejects | | |
 
-A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too; pass `new Uint8Array(sab)` to store a `SharedArrayBuffer`. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
+A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
 
 ```alias
 let row = await wo.selectByPk('id1')
 let values = new Float64Array(new Uint8Array(row.values).buffer)
 ```
+
+The content of a `Blob` can only be read asynchronously, so a row that holds one at any depth rejects the whole call with `can not <insert|insertBulk|save> by data[<k>] which contains a Blob`, and nothing is written. Store its bytes instead: `Buffer.from(await blob.arrayBuffer())`.
 
 These other values do not read back as they were given:
 

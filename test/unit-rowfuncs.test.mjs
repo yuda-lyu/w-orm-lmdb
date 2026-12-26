@@ -88,6 +88,17 @@ describe('unit-rowfuncs', function() {
             }
         })
 
+        it('a SharedArrayBuffer is copied, at any depth', function() {
+            let v = new SharedArrayBuffer(3)
+            new Uint8Array(v).set([1, 2, 3])
+            for (let r of [cloneRows([{ f: v }])[0].f, cloneRows({ f: v }).f, cloneRows([{ a: [new Map([['k', v]])] }])[0].a[0].get('k')]) {
+                assert.ok(r instanceof SharedArrayBuffer)
+                assert.notEqual(r, v)
+                assert.deepEqual([...new Uint8Array(r)], [1, 2, 3])
+            }
+            assert.equal(cloneRows([{ f: new SharedArrayBuffer(0) }])[0].f.byteLength, 0)
+        })
+
         it('unreadable values throw', function() {
             for (let v of [revoked(), [revoked()], [{ a: revoked() }], { a: revoked() }]) {
                 assert.throws(() => cloneRows(v))

@@ -277,7 +277,7 @@ describe('diagerr', function() {
             let key = `password=${PW}`
             await w.insert({ id: 's1', a: 1 })
             let r1 = await settle(w.save({ id: 's2', [key]: '\ud800' })) //新增路徑: 良構檢核
-            let r2 = await settle(w.save({ id: 's1', [key]: '\ud800' })) //合併路徑(既有記錄): 交易內再檢核
+            let r2 = await settle(w.save({ id: 's1', [key]: '\ud800' })) //更新路徑(既有記錄): 交易內再檢核
             let r3 = await settle(w.del({ id: 'a\u0000b' }))
             assert.strictEqual(r1.ok[0].err, `invalid data: string contains lone surrogate at [data[0].${key}]`)
             assert.strictEqual(r2.ok[0].err, `invalid data: string contains lone surrogate at [data[0].${key}]`)
@@ -286,7 +286,7 @@ describe('diagerr', function() {
         })
 
         //save只用自有可列舉欄位(R-SAVE-01規則10), 繼承存取器之值不進交易; 以其於入口檢核被讀取時改寫自有欄位, 令交易內之再檢核擋下
-        it('R-DIAG-01-7 save合併路徑之交易內再檢核(繼承存取器於入口檢核讀取時把自有欄位改寫為孤立代理): 本套件自身之err原樣, 回顯之欄名(含password=形式)不被遮', async function() {
+        it('R-DIAG-01-7 save更新路徑之交易內再檢核(繼承存取器於入口檢核讀取時把自有欄位改寫為孤立代理): 本套件自身之err原樣, 回顯之欄名(含password=形式)不被遮', async function() {
             let { w, evs } = mkW()
             let key = `password=${PW}`
             await w.insert({ id: 'g1', name: 'pre' })

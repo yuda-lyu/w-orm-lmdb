@@ -5,8 +5,13 @@ import cloneDeepWith from 'lodash-es/cloneDeepWith.js'
 //reKept, lodash之cloneDeep不複製而沿用原參照之型別陣列
 let reKept = /^\[object (BigInt64|BigUint64|Float16)Array\]$/
 
-//copyView, 上述型別陣列另行複製, 令呼叫後改動其內容不影響寫入之值; 其餘回傳undefined, 由cloneDeep處理
+//copyView, 上述型別陣列與SharedArrayBuffer(cloneDeep亦沿用原參照)另行複製, 令呼叫後改動其內容不影響寫入之值; 其餘回傳undefined, 由cloneDeep處理
 let copyView = (v) => {
+    if (v instanceof SharedArrayBuffer) {
+        let r = new SharedArrayBuffer(v.byteLength) //不用slice: 長度為0者拋錯
+        new Uint8Array(r).set(new Uint8Array(v))
+        return r
+    }
     return ArrayBuffer.isView(v) && reKept.test(Object.prototype.toString.call(v)) ? new v.constructor(v) : undefined
 }
 

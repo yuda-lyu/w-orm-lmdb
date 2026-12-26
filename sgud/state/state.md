@@ -3,8 +3,9 @@
 本檔只記現況,不寫過程(過程見 `sgud/exp/experience.md`);各功能之規則與盤點指令見 `sgud/rule/rulebook.md`.
 
 - 本輪(ol1534,2026-12-24;排程第 1534、1518、1215、1347 項屬本套件之部分): `delAll` 於同一寫交易內再判條件才刪、全有全無;`del` 之 `nDeleted` 依實際刪除;`save` 只存自有可列舉欄位;`option.autoInsert` 只有嚴格 `false` 才關閉;`backup` 目標之實際位置改用 wsemi `fsRealPath`(懸空連結亦擋).皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.歷輪紀錄見 `state_rounds_20261224.md`.
-- 版號與依賴: `package.json` 為 1.0.123;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.127`.上列本輪改動晚於 1.0.122,未改版號;`dist/`、`docs/` 於發布時產製.
-- 最近一次驗證(2026-12-26,主控,`package.json` 為 1.0.123,`wsemi ^1.9.127`): 全套 **4710 passing / 211 pending / 0 failing**;`unit-backup` 之保留裝置名一案改為安裝之 wsemi 為 1.9.128 以上才執行,較舊者計入 pending.
+- 版號與依賴: `package.json` 為 1.0.124;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.127`.上列本輪改動晚於 1.0.122,未改版號;`dist/`、`docs/` 於發布時產製.
+- 最近一次驗證(2026-12-26,`save` 以給了之欄整個取代、`SharedArrayBuffer` 以位元組存入、`Blob` 整批拒絕,晚於 1.0.124): 2026-12-27 改內容比對後 `npm test` 為 **4758 passing / 211 pending / 0 failing**.改前改後比對: 預設 5156 組新舊值中 327 組不同(有給之欄為陣列或物件而缺庫內內容者),17 組只差鍵序,餘 4812 組、`merge: false` 5156 組與 225 段操作序列 0 處不同.變異見 `rulebook_row.md`.
+- 前次驗證(2026-12-26,主控,`package.json` 為 1.0.123,`wsemi ^1.9.127`): 全套 **4710 passing / 211 pending / 0 failing**;`unit-backup` 之保留裝置名一案改為安裝之 wsemi 為 1.9.128 以上才執行,較舊者計入 pending.
 - 前次驗證(2026-12-26,輸入之列五條規則與 `save` 之合併、二進位值二條規則,晚於 1.0.123): 全套 **4711 passing / 210 pending / 0 failing**(以 wsemi 1.9.128 之編譯複本代換);wsemi 1.9.127 為 4710 passing、1 failing,紅者為 `unit-backup` 之保留裝置名(期望屬 1.9.128,改前 `src` 同樣為紅).改前改後比對: 五條規則 14642 案 0 處不同;二條規則 14846 案中 88 案不同,逐類核對皆為該二條規則所定者.變異見 `rulebook_row.md`;`src` 與改動之測試檔 eslint 0 錯誤.
 - 前次驗證(2026-12-26,配合 wsemi 1.9.128,晚於 1.0.123): 以該版之編譯複本代換後執行全部 29 檔,4431 passing、8 failing、210 pending,8 案為 `unit-errmsg` 之 `AggregateError`(R-ERRMSG-01);期望改寫並增 9 案(`unit-errmsg` 8、`unit-backup` 1)後,該 2 檔 316 案全綠,於較舊之 wsemi 為紅.`src` 未改.
 - 前次驗證(2026-12-24,ol1534): 全套 4439 passing、210 pending、0 failing(改前 4360 passing、210 pending);併發類 8 檔於另一工作目錄連跑 20 次無失敗;新測試對改前 `src` 34 案轉紅.機械變異 74 項殺 72,存活 2 項為等價(`merge` 之首引數 `{}` 改 `undefined`);自訂變異 23 項全殺.eslint(`src` 與改動之測試檔)0 錯誤,JSDoc 無 ERROR,README 檢核通過.未測: 懸空之符號連結與 POSIX 之懸空連結;本輪無外審.
@@ -21,9 +22,9 @@
 | `delAll` 命中判定(與 `select` 一致)、刪除當下再判條件、全有全無 | 已套 | R-DELALL-01 | `unit-delall`、`unit-multiinstance`、`unit-readerror`、`unit-closed`、`unit-writeerror` |
 | `change`/`error` 事件不改變回傳 | 已套 | R-EVENT-01 | `unit-event`、`unit-closed` |
 | 條件(`find`)白名單 | 已套 | R-FIND-01 | `unit-find-whitelist` |
-| `save(data, { merge: false })` 整筆覆寫;`save` 只比對、合併、存入自有可列舉欄位;`merge`、`autoInsert` 皆只有嚴格 `false` 生效 | 已套 | R-SAVE-01 | `unit-save-merge`、`unit-pk-own`、`unit-readable` |
+| `save(data, { merge: false })` 整筆覆寫;`save` 只比對、存入自有可列舉欄位;`merge`、`autoInsert` 皆只有嚴格 `false` 生效 | 已套 | R-SAVE-01 | `unit-save-merge`、`unit-pk-own`、`unit-readable` |
 | 輸入之列(w-orm 系列一致): 同一物件於一批出現多次者各自補主鍵、值為 `undefined` 之欄視為未給而不存入、`[{}]` 為一列、無數據時仍檢核選項、同批同主鍵以最後一筆為準 | 已套(2026-12-26,晚於 1.0.123) | R-ROWUNIT-01、R-UNDEF-01、R-EMPTYROW-01、R-EMPTYOPT-01、R-SAMEPK-01(`rulebook_row.md`) | `unit-rowinput`、`unit-rowfuncs`、`unit-save-merge` |
-| `save` 只在兩值同類時往內合併;型別陣列與 `DataView` 以位元組存入、讀回為 `Buffer` | 已套(2026-12-26,晚於 1.0.123) | R-MERGETYPE-01、R-VIEWBYTES-01(`rulebook_row.md`) | `unit-savetype` |
+| `save` 預設為有給之欄整個取代、未給之欄保留,不往內合併;型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 以位元組存入、讀回為 `Buffer`;`Blob` 整批拒絕 | 已套(2026-12-26;整個取代、`SharedArrayBuffer`、`Blob` 晚於 1.0.124,餘晚於 1.0.123) | R-MERGETYPE-01、R-VIEWBYTES-01(`rulebook_row.md`) | `unit-savetype` |
 | 字串良構(主鍵、資料、`opt`) | 已套 | R-ORMSTR-01 | `unit-wellformed` |
 | 一致性備份 `backup(fpTar, { compact })` | 已套(目標內外判定用 wsemi `fsRealPath`(含目標尚不存在之連結)與 `isPathInside`;指回本機之 UNC 寫法解不開,使用限制;2026-12-17 起移入 `data.mdb`、移除暫存夾經 wsemi `fsRenameFileSafe`、`fsDeleteFolderSafe` 與 `chkFsResult`,失敗為固定詞彙、移入前他處建立之 `data.mdb` 不被覆寫〔wsemi 檢查與改名之間之極小空窗除外,見 R-BACKUP-01 已知限制 ⑥〕) | R-BACKUP-01、R-PATHIN-01 | `unit-backup` 68 案(子程序工具 `test/tools/*`;2026-12-17 lm1207b: 內外判定改單次 `isPathInside(…, { includeSelf: true })`,增 5 案: 目標帶 `\\?\` 前綴之同一路徑/子項/上層〔Windows 專屬,注入實體路徑解開失敗〕、`fpTar` 空字串或含 NUL 於判定前被擋、儲存位址含 NUL 建構即拋) |
 | 錯誤訊息一律為字串、取訊息永不拋錯: `getErrMsg` 薄包裝 wsemi `getErrorMessage`(無原型物件、`message` 非字串或存取器拋錯、已撤銷之 Proxy 等外來拋出值,`'error'` 事件恰一次、原錯誤保留〔已撤銷之 Proxy 於整批性讀取站點為 `diag.err` 交出之遮罩後 `Error`,訊息 `***`〕;取不到任何訊息者〔`new Error('')`、`null`、`undefined`、空字串、`{ message: '' }`、自身與 `errors` 各項皆無訊息之 `AggregateError` 等〕一律為 `unknown error`〔lm1207b 起,不再沿用 `String(err)`〕且不經 `diag.mask`;外層訊息為空(或無 `message`)而帶 `cause` 者,`Error` 與非 `Error` 物件皆取 `cause` 之訊息) | 已套(2026-12-17,lm1207;同日 lm1207b 改一律 `unknown error` 並使該詞彙不經遮罩) | R-ERRMSG-01(規則 1、2、5、6) | `unit-errmsg`(244 案 = 逐站點逐拋出值 26 × 8 = 208 + 固定詞彙不經遮罩之原始碼變體組 36;`unit-readable` 之 `isestr` 計數 7 改 6) |
@@ -52,8 +53,8 @@
 - 已解(2026-11-20,第 557 項第三輪 oro557c3,主控裁示): ① 過深之巢狀(引擎堆疊溢位 `RangeError`)轉 `invalid data: must be a readable value`(複製處之 catch 不分辨原因,`isDeepErr` 已移除);② 已關閉之實例收到不可讀之資料容器時 error 事件之 `data` 傳 `null`(可讀者維持輸入)、原型上 `id` 存取器之加固: 維持(全族口徑/接受).
 - 使用限制(R-PKOWN-01 已知限制 ③,2026-12-24 定,不改程式): 自有可列舉之 `id` 遮蔽唯讀或僅有 getter 之原型 `id` 者,整批拒為 `invalid data: must be a readable value`;原型之 `id` 有 setter 者,自有值遺失而視為未帶.一般物件與 JSON 來源之資料不會發生,README 載明請傳一般物件.
 - 使用限制(R-DELALL-01 已知限制 ①~③): `delAll` 呼叫後他人才新增或才改為符合條件之列不保證刪除;多個程序同時寫入者不保證;他方寫入而值為 `undefined` 之列於有條件時不刪.
-- 待裁示(第 69 項,全族共用之比較器與合併語意,本輪只重現未改): `save` 之 `isEqual` 不分 `Map` 之鍵值互換(未寫入而回 `nModified: 0`)、對自有鍵 `__wrapped__` 拋錯(R-SAVE-01 已知限制);庫內欄位為含數字 `length` 之物件而輸入為較短陣列者,合併結果多出空元素.
-- 限制(第 104 項,全族另案): 存取器於入口檢核期間改寫自有欄位者,只有合併既有列之路徑於交易內再檢核,覆寫與插入不擋(R-ORMSTR-01 規則 4).
+- 已解(2026-12-27,第 69 項,比較器): `save` 改以存入後讀回之內容比對(`isDeepStrictEqual`),`Map` 之鍵值互換與內層陣列之次序計為變更,自有鍵 `__wrapped__` 不再拋錯(R-SAMESTORED-01).
+- 限制(第 104 項,全族另案): 存取器於入口檢核期間改寫自有欄位者,只有更新既有列(未給 `merge: false`)之路徑於交易內再檢核,覆寫與插入不擋(R-ORMSTR-01 規則 4).
 - 待裁示(R-READABLE-01 已知限制 ③⑥⑧): 已關閉之實例之巢狀不可讀值不探.
 - 其餘功能之已知限制見各條目(R-READ-02: 非關閉之環境層錯誤於 save/del 降為逐筆 `ok:0`;R-BACKUP-01 已知限制 ①–⑥;R-ORMSTR-01 已知限制 ①–⑤).
 - 已解(2026-11-18,第 387 項): `unit-backup` 同程序案原以寫入端總批數門檻 `nBatch > 10` 判定,成因為門檻比的是寫入提交速度與約 10ms 備份長短之相對快慢(正確實作閒置時僅得 11,裕度 1 批),非產品阻擋寫入;已改事件同步之見證判準(R-BACKUP-01 規則 9、已知限制 ⑦).

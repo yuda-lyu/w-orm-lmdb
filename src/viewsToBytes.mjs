@@ -4,9 +4,15 @@ let setOwn = (r, k, value) => {
 }
 
 
-//viewsToBytes, 將型別陣列、DataView與ArrayBuffer換為同一段記憶體之位元組(Buffer), 供寫入前與比對內容是否相同之用(帳本R-VIEWBYTES-01)
+//errBlob, 遇Blob(含File)時所拋出者: 其內容只能非同步取得, 編碼器會存為空物件而不報錯
+//固定為同一個物件, 供呼叫端以全等辨認: 走訪時亦可能拋出呼叫端之任意值(如toJSON拋出已撤銷之Proxy), 對其用instanceof本身即拋錯
+export let errBlob = new Error('a Blob can not be stored')
+
+
+//viewsToBytes, 將型別陣列、DataView、ArrayBuffer與SharedArrayBuffer換為同一段記憶體之位元組(Buffer), 供寫入前與比對內容是否相同之用(帳本R-VIEWBYTES-01)
 //走訪之分派與編碼器(msgpackr)一致, 令其存入之每一層皆已轉換: 物件(含類別實例)、陣列、Map之鍵與值、Set之元素、Error之cause、toJSON之回傳值
 //Buffer與Uint8Array原樣(編碼器即以其位元組存入), 其餘之值原樣
+//遇Blob拋出errBlob
 //不改寫輸入: 有異動之各層另建新物件, 無異動者回傳原參照; 循環參照保留為循環, 由其後之編碼回報
 let viewsToBytes = (value) => {
 
@@ -71,7 +77,7 @@ let viewsToBytes = (value) => {
         if (v instanceof Error) {
             return convErr(v)
         }
-        if (v instanceof ArrayBuffer) {
+        if (v instanceof ArrayBuffer || v instanceof SharedArrayBuffer) {
             return Buffer.from(v)
         }
         if (ArrayBuffer.isView(v)) {
@@ -82,7 +88,12 @@ let viewsToBytes = (value) => {
         }
         if (v.toJSON) {
             let t = v.toJSON()
-            return t === v ? convObj(v) : conv(t)
+            if (t !== v) {
+                return conv(t)
+            }
+        }
+        if (v instanceof Blob) {
+            throw errBlob
         }
         return convObj(v)
     }
