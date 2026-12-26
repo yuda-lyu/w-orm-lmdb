@@ -123,20 +123,22 @@ let shapesObj = [
 ]
 
 //拋出值: 取不到任何訊息者(getErrorMessage回空字串): 一律為固定詞彙unknown error(R-ERRMSG-01規則1, 逐筆err不為空字串);
-//  修改前(lm1207)沿用String(err): new Error('')為'Error'、null為'null'、undefined為'undefined'、{ message: '' }為'[object Object]'、無訊息之AggregateError為'AggregateError', 現皆為unknown error
+//  修改前(lm1207)沿用String(err): new Error('')為'Error'、null為'null'、undefined為'undefined'、{ message: '' }為'[object Object]'、自身與errors皆無訊息之AggregateError為'AggregateError', 現皆為unknown error
 let shapesNoMsg = [
     { name: 'empty string', mk: () => '', msg: 'unknown error', same: true },
     { name: 'Error with empty message', mk: () => new Error(''), msg: 'unknown error' },
     { name: 'null', mk: () => null, msg: 'unknown error' },
     { name: 'undefined', mk: () => undefined, msg: 'unknown error' },
-    { name: 'AggregateError without message', mk: () => new AggregateError([new Error('a')]), msg: 'unknown error' },
+    { name: 'AggregateError without any message', mk: () => new AggregateError([new Error('')]), msg: 'unknown error' },
     { name: 'plain object with empty message', mk: () => ({ message: '' }), msg: 'unknown error', same: true },
 ]
 
 //拋出值: 外層訊息為空字串(或無message)而帶cause者(Error與非Error之物件皆然): 修改前為String(err)之'Error'或'[object Object]', 改為cause之訊息
 //  (wsemi getErrorMessage於外層訊息為空時取cause, 不限Error, 因該情形下無其他資訊來源; 外審lm1207b #2: README與帳本曾只記Error);
-//  外層訊息非空者仍為外層訊息(帶cause亦同); cause之訊息亦為空者無任何資訊, 為固定詞彙unknown error
+//  外層訊息非空者仍為外層訊息(帶cause亦同); cause之訊息亦為空者無任何資訊, 為固定詞彙unknown error;
+//  外層訊息為空之AggregateError為errors各項之訊息, 以'; '相連(wsemi 1.9.127起; 較舊者取不到)
 let shapesCause = [
+    { name: 'AggregateError without message and with errors', mk: () => new AggregateError([new Error('a'), new Error('b')]), msg: 'a; b' },
     { name: 'Error with empty message and a cause', mk: () => new Error('', { cause: new Error('inner cause') }), msg: 'inner cause' },
     { name: 'Error with message and a cause', mk: () => new Error('outer boom', { cause: new Error('inner cause') }), msg: 'outer boom' },
     { name: 'Error with empty message and an empty cause', mk: () => new Error('', { cause: new Error('') }), msg: 'unknown error' },
@@ -182,7 +184,7 @@ describe('errmsg', function() {
         ['thrown values that can not be converted by String()', shapesNew],
         ['thrown plain objects (message is the JSON text)', shapesObj],
         ['thrown values without any message (fixed wording unknown error)', shapesNoMsg],
-        ['thrown values with a cause', shapesCause],
+        ['thrown values with a cause or a list of errors', shapesCause],
         ['thrown values converted as before', shapesSame],
     ]) {
 
@@ -294,7 +296,9 @@ describe('errmsg', function() {
             let line = 'import getDiagSecrets from \'wsemi/src/getDiagSecrets.mjs\''
             assert.strictEqual(src.split(line).length - 1, 1, 'the import of getDiagSecrets should appear exactly once in src')
             fs.writeFileSync(path.join(dirVar, 'WOrmLmdb.mjs'), src.replace(line, () => 'import getDiagSecrets from \'./getDiagSecretsPw.mjs\''))
-            fs.copyFileSync(path.join(__dirname, '..', 'src', 'reqMingo.js'), path.join(dirVar, 'reqMingo.js'))
+            for (let f of fs.readdirSync(path.join(__dirname, '..', 'src')).filter((v) => v !== 'WOrmLmdb.mjs')) {
+                fs.copyFileSync(path.join(__dirname, '..', 'src', f), path.join(dirVar, f))
+            }
             fs.writeFileSync(path.join(dirVar, 'getDiagSecretsPw.mjs'), [
                 'import getDiagSecrets from \'wsemi/src/getDiagSecrets.mjs\'',
                 'export default (src, opt) => getDiagSecrets({ ...src, password: globalThis.__errmsgPw }, opt)',

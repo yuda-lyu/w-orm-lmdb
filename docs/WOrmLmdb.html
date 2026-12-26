@@ -119,6 +119,15 @@ autoGenPk為true時補新主鍵(自有可列舉之資料屬性，遮蔽原型上
 存取器拋錯(容器可讀而其成員為拋錯之getter，chkReadable不呼叫存取器，於讀取處捕捉)同樣轉固定詞彙(invalid opt.&lt;名&gt;、invalid option.&lt;鍵&gt;: must be a readable value)而走原通道，不轉出存取器拋出之文字；資料列(類別實例)之原型上之id存取器拋錯者(本套件讀取主鍵時才拋)同轉invalid data: must be a readable value，整批reject(含del)、error事件之data為null；
 資料複製階段(cloneDeep)拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器)同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
 複製處之拋錯不分辨原因：可讀而無法複製者與過深之巢狀(引擎之堆疊溢位)亦同轉invalid data: must be a readable value，走同一通道，不轉出引擎之錯誤文字。已關閉之實例收到資料容器不可讀之呼叫，error事件之data亦為null(可讀者仍為輸入數據)。</p>
+<p>輸入之列與未給之欄(w-orm系列規則):</p>
+<ol>
+<li>陣列之每個元素各為一列：同一物件於一批內出現多次而未帶id者([row, row])各自補id而為多列，呼叫端之物件不被改寫；</li>
+<li>insert、insertBulk、save之值為undefined之欄視為未給：不存入該鍵(含巢狀物件內之鍵)，陣列內之undefined元素存為null；save既有之列保留庫內之值且不計為變更，須清空者給null；</li>
+<li>[{}]為一列沒有主鍵之資料：insert、insertBulk、save補id後寫入(autoGenPk為false者整批reject)，del該筆ok為0；[]、{}、[null]等無數據者回空結果，惟insert與save之option不可讀者仍整批reject；</li>
+<li>save同批內id相同者依輸入次序套用，以最後一筆為準；</li>
+<li>save更新既有之列時，庫內值與新值皆為一般物件或皆為陣列者往內合併，其餘以新值整個取代；存入後之內容與庫內相同者不寫入，nModified為0；</li>
+<li>型別陣列、DataView與ArrayBuffer以位元組存入，讀回為Buffer(不論深度)。</li>
+</ol>
 <p>一致性備份(w-orm-lmdb專屬擴充，系列其他後端無對應函數): backup(fpTar, { compact })以LMDB環境複製產生某一提交點之完整快照，服務運行中(本程序或另一程序寫入)亦一致，詳見backup之說明與README。</p>
 <p>診斷輸出(w-orm系列規則，遮罩與輸出出口為wsemi之getDiag、getDiagSecrets共用模組，選項語意以其說明為準): 本套件僅於change或error事件之訂閱函數拋錯時輸出診斷(該錯誤已被攔下，不影響操作結果)，輸出至console.log。
 預設只輸出固定標籤('change handler threw'、'error handler threw')與不含個資之摘要({ mode, errType, errCode })，不輸出資料值、id、使用者識別與錯誤原文；errCode僅取明列於wsemi代碼集合內者(系統與Node之機器代碼、MDB_xxx)。
@@ -133,7 +142,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line112">line 112</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line124">line 124</a>
     </li></ul></dd>
     
 
@@ -658,7 +667,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1723">line 1723</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1763">line 1763</a>
     </li></ul></dd>
     
 
@@ -943,7 +952,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1372">line 1372</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1412">line 1412</a>
     </li></ul></dd>
     
 
@@ -1127,7 +1136,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1573">line 1573</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1613">line 1613</a>
     </li></ul></dd>
     
 
@@ -1305,7 +1314,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line799">line 799</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line835">line 835</a>
     </li></ul></dd>
     
 
@@ -1596,7 +1605,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line946">line 946</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line982">line 982</a>
     </li></ul></dd>
     
 
@@ -1752,8 +1761,8 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>儲存數據</p>
-<p>預設以主鍵為準將輸入深層合併進既有數據(未給之欄位保留，陣列欄位依索引逐元素合併)，無法刪除欄位；
-option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內以輸入整筆取代既有數據，舊數據中不在輸入內之鍵不保留，陣列欄位整筆替換，
+<p>預設以主鍵為準將輸入深層合併進既有數據(未給之欄位保留，值為undefined者視為未給，陣列欄位依索引逐元素合併)，無法刪除欄位；
+option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內以輸入整筆取代既有數據，舊數據中不在輸入內(含值為undefined)之鍵不保留，陣列欄位整筆替換，
 不經刪除故無[刪後插前]之空窗，寫入失敗(如數據無法序列化)時原數據仍在。merge為w-orm-lmdb之選項，系列其他後端未提供。
 存入內容為輸入經LMDB編碼器往返後之結果，型別與欄名之保真範圍同insert與預設save(如Set讀回為陣列，自有欄名__proto__與__proto_會併為一鍵)
 比對、合併與寫入皆只用各筆最外層之自有可列舉欄位：類別實例等之原型上之欄位不存入，亦不影響[內容相同不寫入]之判定</p></li></ul></dd>
@@ -1762,7 +1771,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1079">line 1079</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1115">line 1115</a>
     </li></ul></dd>
     
 
@@ -2090,7 +2099,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line662">line 662</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line698">line 698</a>
     </li></ul></dd>
     
 
@@ -2269,7 +2278,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line734">line 734</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line770">line 770</a>
     </li></ul></dd>
     
 
@@ -2426,7 +2435,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 24 2026 07:30:34 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 17:06:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

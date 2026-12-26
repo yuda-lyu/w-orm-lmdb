@@ -66,7 +66,7 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 
 **實例已關閉屬整批性錯誤，且須於各函數入口快速失敗。** 關閉為終態，後續操作必然失敗，故不得空轉等待至逾時，亦不得以正常空結果（`null`、未命中、空陣列）回應——後者使「已關閉」與「查無資料」同形，去重類呼叫端將把每筆判為未存在而靜默 fail-open（整批重送下游昂貴動作），此為該類機制最不能發生的失效方向。
 
-「已關閉」自呼叫 `close()` 起算，含關閉尚未完成之期間（如等待未完成之寫入）。通過入口後才被關閉之操作，其後尚須存取資料庫之步驟同屬整批性錯誤，以 `reject` 回報，不得降為逐筆 `ok: 0`，亦不得以未命中等正常結果回應；已於關閉前完成全部資料庫存取者（如讀取已完成、條件無命中、全數為無效輸入）照常回傳其結果。整批性錯誤發生於處理中途時，先前已處理之筆不回滾，其逐筆事件依 T10.1 第 1 條與 T10.2 不發出，呼叫端須重新讀取確認。
+「已關閉」自呼叫 `close()` 起算，含關閉尚未完成之期間（如等待未完成之寫入）。通過入口後才被關閉之操作，其後尚須存取資料庫之步驟同屬整批性錯誤，以 `reject` 回報，不得降為逐筆 `ok: 0`，亦不得以未命中等正常結果回應；已於關閉前完成全部資料庫存取者（如讀取已完成、條件無命中、全數為無效輸入）照常回傳其結果。整批性錯誤發生於處理中途時，先前已處理之筆不回滾；已於該筆定案後發出之逐筆事件（`save` 之 `insert`、逐筆失敗之 `error`）不收回，尚未發出者不補發，整批之 `change` 不發出（T10.2），呼叫端須重新讀取確認（2026-12-25 釐清）。
 
 ### T5 輸入無效之處置
 
@@ -82,9 +82,15 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 
 主鍵值無效（未給、型別不符）之處置見各函數說明。
 
+**`[{}]` 不屬輸入無效**（2026-12-26 增訂）：陣列之唯一元素為沒有自有可列舉欄位之物件者，為一列沒有主鍵之資料，處置與較長陣列內之同一元素相同——`insert`、`insertBulk`、`save` 於 `autoGenPk` 為 `true` 時補主鍵後寫入，為 `false` 或依 T6 之例外不提供補值時整批 `reject`；`del` 為該筆 `ok: 0` 並附 `err`。本項只及於陣列，不在陣列內之單一 `{}` 仍回傳上表之空結果。
+
+**空批仍檢核選項**（2026-12-26 增訂）：上文「不視為錯誤」僅就 `data` 而言。`data` 為 `[]` 時，`option` 及其各選項之檢核與有資料時相同，有資料時會使整批 `reject` 之選項（如讀取即拋錯者）於空批同樣 `reject`，不得回傳空結果；以選項給予之連線實例已關閉、交易已結束者亦同（T4）。
+
 **`find` 不適用本條。** 「輸入無效回空結果」僅指寫入類函數之 `data`；`select`、`delAll` 之 `find` 傳了值卻不是條件物件（`null`、陣列、字串、數值、布林、函數、`Date`、`RegExp`、`Map`、`Set`、類別實例等）時，**不得**視同未給或 `{}` 而回全部或刪全部，一律以整批性錯誤 `reject`，見 T11（2026-10-17 增訂；原各套件多將非條件物件之 `find` 視為無條件，`select` 回全表、`delAll` 刪光全表）。
 
 ### T6 主鍵補值與 `autoGenPk`
+
+補值只及於「未帶主鍵」之列，即主鍵欄未給、為 `undefined`、`null` 或空字串者；**給了而型別不符者為無效主鍵，一律依各函數說明拒絕，不補值**（2026-12-26 增訂，明文化各套件之現行行為）。
 
 主鍵由誰產生，由建構設定 **`opt.autoGenPk`** 決定，**預設為 `true`**。各套件皆須提供此設定，惟符合下述例外者得不提供。
 
@@ -98,6 +104,8 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 `autoGenPk` 為建構層設定，**不得於各寫入函數之 `option` 逐次覆寫**。主鍵由誰產生是資料所有權的歸屬，屬整個資料表的政策；若逐次可改，同一資料表將混入兩種來源之主鍵而難以追溯。
 
 `autoGenPk` 為 `true` 時，自動產生之主鍵值須具足夠唯一性（如 UUID 或單調序列），不得採用可預期碰撞之來源。
+
+**補值以陣列之元素為單位，不以物件之參照為單位**（2026-12-26 增訂）：同一物件於一批內出現多次（`[row, row]`）而未帶主鍵者，每次出現各為一列，各自補主鍵，`insert`、`insertBulk`、`save` 皆同。整批深拷貝後才補值者須留意：`lodash` 之 `cloneDeep` 會保留陣列內之共用參照，於其上補值即兩列得同一主鍵，使 `insert` 只寫入首筆、`insertBulk` 整批 `reject`。
 
 **`autoGenPk` 為 `false` 而輸入未帶有效主鍵時，以 `Promise.reject` 拋出**，屬 T4 之整批性錯誤，不進入逐筆結果。理由為此屬呼叫端未履行契約，而非某一筆資料本身的問題；若降級為該筆 `ok: 0`，呼叫端容易在整批 resolve 之下漏看，使「忘了給主鍵」靜默變成「少寫了幾筆」。
 
@@ -311,6 +319,14 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 - **設計（只文件化）**：w-orm-reladb 之 mssql 方言與 w-orm-mdb（Jet）之字串相等由資料庫排序規則決定，良構字串亦可能相等（`'a'`、`'a'+emoji`、`'a'+U+FFFD`），與 T11.4 之大小寫差異同族；精確比對須以二進位排序規則建表。
 - **既有資料不遷移**：各 README 載明檢出法與清除路徑。
 
+### T13 連線網址之帳密以百分比編碼書寫（2026-12-25）
+
+- **範圍**：以 `opt.url` 承載帳號、密碼之套件（w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb）。以路徑或記憶體儲存者不適用。
+- **規則**：帳號與密碼各以 `encodeURIComponent` 編碼後置入網址，套件（或其驅動）解碼後使用；`@`、`:`、`/`、`%` 等字元因此皆可用。主機與埠不解碼。同一份網址於各套件須得到相同之帳密。
+- **不合者**：無法解碼（孤立之 `%`）者一律拒絕，於建構時拋錯，或屬每次操作才建立連線者以整批性錯誤 `reject`；訊息為固定詞彙，不回顯值。
+- **遮罩**：診斷輸出、`reject` 與 `error` 事件內，編碼前與解碼後兩種形式皆不得出現。
+- 帳密只含英數與 `-`、`_`、`.`、`~` 者，編碼前後相同，不受影響。
+
 ---
 
 ## 各函數規格
@@ -352,6 +368,9 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 
 - 全數已存在而 `nInserted` 為 `0` 屬**正常結果**，不視為錯誤，不得 `reject`。
 - 同批含重複主鍵時僅首筆計入 `nInserted`，其餘視為已存在。
+- **值為 `undefined` 之欄視為未給**（2026-12-26 增訂）：文件型與鍵值型後端不存入該鍵，讀回之列沒有該鍵，不得存成 `null` 或值為 `undefined` 之鍵；關聯式後端為該欄之預設值或 `NULL`。巢狀物件內之 `undefined` 鍵同；陣列內之 `undefined` 元素存為 `null` 以保位置（同 JSON）。`insertBulk` 與 `save` 所新增之列亦同。
+- **只有主鍵已存在者可跳過**（2026-12-24 補）。主鍵以外之約束衝突（其他唯一欄位、檢查約束、不可為空、觸發器等）與其他寫入失敗不屬已存在，整批以 `Promise.reject` 拋出，不得回 `ok: 1` 而使呼叫端誤以為該筆本已存在。
+- **中途失敗時不留下部分資料**（2026-12-24 補）。多筆寫入中途失敗而後端能回復者（交易，或 `insertBulk` 實作要求第四點之補償動作）須全部回復；不能者於 README 與「各套件符合狀態」載明哪些情形會留下部分資料。
 - 須符合 T7 之原子性要求。
 - 輸入無效見 T5。
 
@@ -417,7 +436,7 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 
 #### 實作要求
 
-**一、不得以別名或轉呼叫 `insert` 之方式提供。** 兩者衝突政策不同——別名之下主鍵衝突時不會 `reject` 而是靜默跳過，同一段呼叫端程式碼於不同套件上行為分歧，且分歧只在衝突發生時顯現。此屬 §14 所禁止之「語義較弱而同名的版本」，且為其中最難察覺者：呼叫端之錯誤前提於該套件上永遠不會浮現。
+**一、不得以別名或轉呼叫 `insert` 之方式提供。** 兩者衝突政策不同——別名之下主鍵衝突時不會 `reject` 而是靜默跳過，同一段呼叫端程式碼於不同套件上行為分歧，且分歧只在衝突發生時顯現。此屬本規格所禁止之「語義較弱而同名的版本」（見檔首），且為其中最難察覺者：呼叫端之錯誤前提於該套件上永遠不會浮現。
 
 **二、得以逐筆寫入實作**，只要整體滿足全有全無。批次語句非本函數之必要條件；於批次不會更快之後端，包在單一交易內逐筆條件寫入亦屬合格實作。
 
@@ -448,6 +467,11 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 - `nInserted` 與 `nModified` **同時存在**，依 T2。
 - 得於原子操作前先行預讀以判斷內容相同而略過寫入（快速路徑）。預讀值過期不影響正確性，因內容相同時該筆等價於無操作，可視為於預讀當下即已完成。**預讀結果不得用於決定寫入內容**——寫入內容一律由原子操作內讀到的現值決定。
 - 上述論證以「預讀發生於本次呼叫期間」為前提：預讀所見須不早於本次呼叫開始，本次呼叫前已由其他寫入者（含其他行程與同一行程之其他實例）提交之寫入皆須可見。後端之讀取若沿用呼叫前建立之快照，「預讀當下」即早於呼叫本身，呼叫端於呼叫前已知之較新寫入會被本次略過而遺失；此類後端須於預讀前取得最新快照。呼叫端提供之外部交易不在此限，其快照依該交易之隔離契約。
+- **值為 `undefined` 之欄視為未給**（2026-12-26 增訂）：保留原值，不參與「內容相同」之比對，不得寫成 `null`，亦不得存入值為 `undefined` 之鍵；整筆覆寫之選項（如 w-orm-lmdb 之 `option.merge` 為 `false`）下同，即結果沒有該欄。故主鍵以外之欄皆為 `undefined`，或其餘欄皆與現值相同者，`nModified` 為 `0`。
+- **合併之深度依後端**（2026-12-26 增訂，記現況）：w-orm-lowdb、w-orm-level、w-orm-lmdb 於給定之欄內再往內合併，惟只有現值與新值皆為一般物件（依鍵）或皆為陣列（依索引）者往內合併，其餘以新值整個取代；w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb 以給定之欄整個取代現值。
+- **「內容相同」以存入後之內容比對**（2026-12-26 增訂）：經後端儲存格式會改變之值（如以 JSON 儲存者之 `Date`、`NaN`、`Map`），以改變後者比對，同值再存 `nModified` 為 `0`。
+- **`option.autoInsert` 僅嚴格之 `false` 才不插入**（2026-12-26 增訂）：未給、或給了而非布林者取預設 `true`。
+- **同一批內同一主鍵出現多次者，依輸入次序套用，以最後一筆為準**（2026-12-26 增訂）：各筆依次合併，較後者未給之欄保留較前者所寫之值。此與 `insert` 之同批重複主鍵（僅首筆寫入）不同。本項只規定最終內容；較後一筆與較前者寫入後之內容相同時，`nModified` 得為 `0`（略過）或 `1`（仍送出寫入），各套件於其節載明。
 - 須符合 T7 之原子性要求。
 - 輸入無效見 T5。
 - **`option.merge` 為 w-orm-lmdb 之選項，其他後端未要求**：本節所定之 `save` 為合併語意（未給之欄位保留），各後端皆須提供，不含 `merge`。`merge` 之細節見「各套件符合狀態」之 w-orm-lmdb 段；其他後端不得因本條而被視為缺漏，亦不要求提供。
@@ -508,8 +532,10 @@ save(data, option)  → [ { n, nInserted, nModified, ok }, ... ]
 del(data)           → [ { n, nDeleted, ok }, ... ]
 delAll(find)        → { n, nDeleted, ok }
 
+輸入無效            → insert、insertBulk 為 { n: 0, nInserted: 0, ok: 1 }，insert 開啟 returnList 與 save、del 為 []
+                    [{}] 為一列沒有主鍵之資料，不屬輸入無效（T5）
 單筆失敗            → { ..., ok: 0, err: '...' }          僅 save、del
-整批失敗            → Promise.reject(err)
+整批失敗            → Promise.reject(err)                 空批而選項無效者亦同（T5）
 ```
 
 ---
@@ -540,14 +566,14 @@ delAll(find)        → { n, nDeleted, ok }
 4. `n` 依 T3 定義，五個函數各自的基準寫進函數註解。
 5. `insert` 與 `save` 符合 T7 原子性要求；若倚賴某項設定達成，該設定預設開啟，且 README 載明升級前提。採「條件寫入配合衝突偵測與重試」達成者，每次寫入皆為單一條件式原子語句、衝突可被偵測且重試能收斂，讀取結果未用於決定寫入內容，並已於「各套件符合狀態」載明後端之限制、衝突之偵測方式與重試上限。
 6. 成功路徑 `ok` 恆為 `1`，不由驅動層旗標推導；`ok: 0` 必附 `err`；單筆失敗不中斷整批。
-7. `save` 之「內容相同」採**合併後比對**，基準寫進註解。
+7. `save` 之「內容相同」採**合併後比對**，基準寫進註解；值為 `undefined` 之欄視為未給，不參與比對亦不寫成 `null`；同批同主鍵依輸入次序套用，以最後一筆為準。
 8. `del` 對未帶有效主鍵者不送查詢，直接回 `ok: 0` + `err`。
-9. 輸入無效之回傳依 T5；讀取函數無副作用（T9）。
-10. 提供 `opt.autoGenPk` 且預設為 `true`；為 `false` 時不產生主鍵值，未帶有效主鍵者 `reject`；不得於 `option` 逐次覆寫。符合 T6 例外而完全不提供該設定者（主鍵具業務語義，或套件無從得知主鍵型別），已於「各套件符合狀態」載明所依據之情形與理由。
+9. 輸入無效之回傳依 T5，`[{}]` 視為一列沒有主鍵之資料，空批仍檢核選項；讀取函數無副作用（T9）。
+10. 提供 `opt.autoGenPk` 且預設為 `true`；同一物件於批內出現多次而未帶主鍵者各自補值；為 `false` 時不產生主鍵值，未帶有效主鍵者 `reject`；不得於 `option` 逐次覆寫。符合 T6 例外而完全不提供該設定者（主鍵具業務語義，或套件無從得知主鍵型別），已於「各套件符合狀態」載明所依據之情形與理由。
 11. README 依 T8 宣告併發保證範圍，無法保證者載明後果、實測依據與迴避方式。
 12. 依 T10 發出 `change` 與 `error` 事件，參數形狀為 `(mode, data, res)` 與 `(mode, data, err)`；所採用之 `EventEmitter` 無「`'error'` 於無監聽者時拋出」之語義；每一處 `emit` 皆以 try/catch 包覆；正常結果不發出 `error`；事件所送出之資訊皆另有正規管道，移除全部事件後呼叫端仍能取得完整資訊。
 13. `insertBulk` 語義為「衝突即整批 reject 且不寫入任何一筆」而非 `insert` 之加速版，未以別名或轉呼叫實作；寫入於該後端會被拆為多次送出者已以交易包覆並驗證回滾，無交易可用而採補償動作者已載明其限制；實作方式與是否具效能優勢已於「各套件符合狀態」載明。
-14. 測試須涵蓋：同批重複主鍵、主鍵不存在、合併後內容相同、只給部份欄位且值相同、`autoInsert` 兩種取值、`autoGenPk` 兩種取值（含 `false` 且未帶主鍵須 `reject`）、單筆失敗、未帶有效主鍵、`delAll` 帶條件且僅部份命中，以及**同一操作於有註冊與未註冊 `error` 監聽兩種情況下回傳值完全相同**。提供 `insertBulk` 者另須涵蓋：無衝突時 `nInserted` 等於 `n`、撞既有主鍵時整批 `reject`、同批重複主鍵時整批 `reject`，以及**失敗後資料表無任何新增**。`insert` 之 `returnList` 另須涵蓋：兩種取值下之形狀、開啟時與輸入等長保序且對位正確、同批重複主鍵僅首筆 `nInserted` 為 `1`、`filter` 計數等於聚合模式之 `nInserted`、輸入無效回 `[]`、逐筆元素鍵集合恰為 `{n, nInserted, ok}`。
+14. 測試須涵蓋：同批重複主鍵、主鍵不存在、合併後內容相同、只給部份欄位且值相同、`autoInsert` 兩種取值、`autoGenPk` 兩種取值（含 `false` 且未帶主鍵須 `reject`）、單筆失敗、未帶有效主鍵、`delAll` 帶條件且僅部份命中，以及**同一操作於有註冊與未註冊 `error` 監聽兩種情況下回傳值完全相同**。提供 `insertBulk` 者另須涵蓋：無衝突時 `nInserted` 等於 `n`、撞既有主鍵時整批 `reject`、同批重複主鍵時整批 `reject`，以及**失敗後資料表無任何新增**。`insert` 之 `returnList` 另須涵蓋：兩種取值下之形狀、開啟時與輸入等長保序且對位正確、同批重複主鍵僅首筆 `nInserted` 為 `1`、`filter` 計數等於聚合模式之 `nInserted`、輸入無效回 `[]`、逐筆元素鍵集合恰為 `{n, nInserted, ok}`。寫入函數另須涵蓋（2026-12-26 增訂）：`[row, row]` 而未帶主鍵、`save` 之 `undefined` 欄（現值已有該欄與沒有該欄兩種）、`[{}]`、空批配無效選項、`save` 同批同主鍵。
 
 15. **條件白名單案例表通過**（T11，2026-10-17 增訂）：`select`、`delAll` 於已關閉判定之後、任何讀取之前呼叫 wsemi 之 `cvOrmFind` 並只使用其回傳之複本（有序列化佇列者置於佇列之外），白名單外一律整批 `reject`；測試逐案執行 wsemi 之契約案例表（T11.5）且全綠，修前紅之案數與審計矩陣相符；`delAll` 之 JSDoc 載明使用須知；README 有「條件（find）白名單」與「破壞性變更」兩節。
 
@@ -561,6 +587,10 @@ delAll(find)        → { n, nDeleted, ok }
 
 已符合 T1–T10 與七函數全部規格（2026-10-12 修正讀取可見性、讀取錯誤、關閉進行中、`delAll` 與事件之缺陷後；2026-10-14 修正寫入之整批性錯誤之部分寫入與關閉後崩潰後）；已知限制見本段末。
 
+**2026-12-26 增訂之五項：皆符合**（晚於 1.0.123；Windows 11、Node 26 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給，不存入該鍵，陣列內者存為 `null`；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用。
+
+**二進位值：已實作**（2026-12-26，晚於 1.0.123）。型別陣列、`DataView` 與 `ArrayBuffer` 以位元組存入，讀回為 `Buffer`，不論深度；`SharedArrayBuffer` 與 `Blob` 不存入內容，讀回為空物件。
+
 T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），本即無「`'error'` 於無監聽者時拋出」之語義，符合 T10.1 第 2 條且無須改動。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`emitChange` 於有 `change` 訂閱者時傳入 `res` 之複本，訂閱者改寫之亦不影響回傳結果（T10.1 第 4 條）。`save`、`del` 之逐筆事件先緩存，於整批定案後、整批 `change` 之前依序發出，整批 `reject` 者不發出（2026-10-12；修正前逐筆即發，整批性錯誤發生於中途時與 T10.1 第 1 條、T10.2 牴觸）。寫交易失敗之筆不發出 `insert` 事件（修正前交易回調內已設之旗標未重設）。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值；為 `false` 時 `insert` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`del` 不受此設定影響。
@@ -569,7 +599,7 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 
 **主鍵超過鍵長上限之讀取：已實作**（2026-10-14）。主鍵經 LMDB 鍵編碼後超過 1978 位元組者必不存在：`selectByPk` 回 `null`；`del` 該筆回 `{ n: 0, nDeleted: 0, ok: 1 }`（未命中）；`save` 視為不存在（`autoInsert` 為 `false` 回 `n: 0`，為 `true` 則因無法寫入而該筆 `ok: 0`，`err` 同上）。此類主鍵型別正確，不屬 T6 所稱「主鍵值無效（未給、型別不符）」，僅超過本後端之上限，故依「未命中」處置；他後端之上限不同，本處置只適用於本套件。判定於已關閉之判斷之後，不使已關閉與查無同形。修正前之實測症狀：`lmdb-js` 之讀取 API 以 4096 位元組之緩衝寫鍵，1979–4092 位元組回未命中，4093 位元組起 `selectByPk` `reject`、`del` 回該筆 `{ n: 1, nDeleted: 0, ok: 0 }`，同為不存在之鍵依長度而異。
 
-`save` 之「內容相同」判定採合併後比對：將待寫入物件深層合併進現值後與現值比對，相同則不寫入。比對、合併與寫入一律只用待寫入物件最外層之自有可列舉欄位，其原型上之欄位不存入亦不影響判定（2026-12-24 增；此前更新既有列時會併入原型上之可列舉欄位）。快速路徑之預讀僅用於判斷是否略過寫入，寫入內容一律由寫交易內讀到之現值決定。快速路徑之讀取失敗時（實例已關閉者除外）放棄快速路徑而續走寫交易，不使原本可由寫交易完成之儲存失敗。
+`save` 之「內容相同」判定採合併後比對：將待寫入物件深層合併進現值後與現值比對，相同則不寫入；合併只在兩值皆為一般物件或皆為陣列時往內進行，其餘以新值取代（2026-12-26 增）。比對、合併與寫入一律只用待寫入物件最外層之自有可列舉欄位，其原型上之欄位不存入亦不影響判定（2026-12-24 增；此前更新既有列時會併入原型上之可列舉欄位）。快速路徑之預讀僅用於判斷是否略過寫入，寫入內容一律由寫交易內讀到之現值決定。快速路徑之讀取失敗時（實例已關閉者除外）放棄快速路徑而續走寫交易，不使原本可由寫交易完成之儲存失敗。
 
 **`save` 之 `option.merge`：已實作**（2026-10-18；`merge` 為 w-orm-lmdb 之選項，其他後端未要求，見「各函數規格」之 `save` 一節）。預設（未給 `merge`）為上述合併語意，行為完全不變。**僅嚴格給 `false`** 時改為整筆覆寫：各筆於 `save` 既有之同一個 LMDB 寫交易內以輸入整筆 `put` 取代既有記錄——存入者恰為該筆輸入之內容（經 LMDB 編碼器往返，型別與欄名之保真範圍同 `insert` 與預設 `save`，如 `Set` 讀回為陣列、自有欄名 `__proto__` 與 `__proto_` 併為一鍵），舊記錄中不在輸入內之鍵不保留，陣列欄位整筆替換，巢狀物件不遞迴合併；**不經刪除**，故無「刪後插前」之空窗，寫入失敗（如值無法序列化）時交易中止而原記錄仍在。其餘值（`true`、`null`、`0`、`'false'` 等）一律維持合併，因覆寫會丟棄資料。原無數據者依 `autoInsert`（預設 `true` 則插入，`false` 則不寫入並回 `n: 0`），已有數據者不受 `autoInsert` 影響。「內容相同」之判定基準隨 `merge` 而異：合併為合併後與現值相同，覆寫為輸入與現值相同（輸入為現值之子集者因會刪鍵而視為變更，`nModified` 為 `1`），快速路徑之預讀同依此基準。逐筆結果形狀、單筆失敗之 `ok: 0` + `err`、整批性錯誤之時序與事件（逐筆 `insert`、整批 `change`、逐筆 `error`）皆與合併路徑相同。此選項之由來：呼叫端以 `del` 再 `insert` 實作整筆取代為兩次獨立寫入，刪後插前失敗則原記錄消失、刪後插前他方插入同一主鍵則本次寫入無聲遺失；本套件原無整筆覆寫之原語。
 
@@ -613,9 +643,19 @@ T8 已完成：README 已宣告單一行程內（同一實例，或同一路徑�
 
 主鍵欄位為 `id`，為無業務語義之識別碼。主鍵欄位目前**固定為 `id`，尚未支援由呼叫端指定**，已於類別註解、`selectByPk` 註解與 README 載明。
 
-已符合 T1–T10 與七函數之全部規格，無待處理項目。
+已符合 T1–T11 與七函數之全部規格，無待處理項目。
 
-`insert` 之 `option.returnList` 已實作。逐筆判定不須額外查詢：`insertMany({ ordered: false })` 之 `writeErrors` 其 `index` 即為未插入者於輸入內之位置，故由同一往返即可得——有索引者該筆 `nInserted` 為 `0`，其餘為 `1`；`n` 與 `ok` 恆為 `1`。回傳形式之切換為靜態，僅由 `option.returnList` 之取值決定，不因數據內容或執行結果而變。測試涵蓋兩種取值之形狀、等長保序與對位正確、同批重複主鍵僅首筆為 `1`、`filter` 計數等於聚合模式之 `nInserted`、輸入無效回 `[]`、逐筆元素鍵集合恰為 `{n, nInserted, ok}`、`change` 事件之 `res` 即實際回傳值，以及 `autoGenPk` 為 `false` 時仍為整批 `reject` 而不因本選項降為逐筆。
+**2026-12-26 增訂之五項：皆符合**（1.2.89 起；於 MongoDB 8 之 standalone 與 replica set 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給，不存入亦不改寫為 `null`；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用，較後一筆與較前者寫入後之內容相同時 `nModified` 為 `0`。
+
+**`insert`（晚於 1.2.87）**：全有全無，只略過主鍵已存在者。其他唯一欄位衝突、驗證失敗、斷線、逾時等皆整批 `reject`，拋出者為第 1 筆真正失敗者，`writeErrors` 內各筆之索引為輸入陣列之位置。去重後只有 1 筆者單次寫入；2 筆以上依部署判定（同 `insertBulk`）：有交易可用者以交易達成（先於交易內查出已存在者，只送其餘），standalone 以補償達成（刪除本批於用戶端產生之 `_id`）。重複鍵屬哪個索引以伺服器訊息之固定開頭判定，非主鍵索引者再以主鍵查一次，已存在即略過。補償失敗者 `reject` 之訊息為 `can not undo partial insert, some data may remain`，原錯誤置於 `cause`。
+
+**補償之限制**：補償前他方已看得到該列，其 `insert` 會略過、其 `save` 會更新成功，該列其後隨補償消失；行程中途終止者殘留；逾時或斷線而伺服器較晚完成寫入者殘留。須避免者用 replica set。
+
+`insert` 之 `option.returnList` 已實作：已存在而略過者（含同批重複之非首筆）該筆 `nInserted` 為 `0`，其餘為 `1`；`n` 與 `ok` 恆為 `1`。回傳形式之切換為靜態，僅由 `option.returnList` 之取值決定，不因數據內容或執行結果而變。連線字串設 `w=0` 時伺服器不回報結果，各筆 `nInserted` 皆為 `0`。
+
+**寫入之列與頂層之鍵**：各筆須為標籤 `[object Object]` 且沒有可呼叫之 `toBSON` 之物件（沒有 `toBSON` 之類別實例照收）；頂層之鍵不得為 `_id`、不得含 `.`、不得以 `$` 開頭。不合者於連線前拒收。只有本套件拒收，其他後端照存，由他套件換到本套件者須先處理鍵名。
+
+**時限**：`opt.connectTimeoutMs`（預設 30000）、`opt.queryTimeoutMs`（預設 300000），名稱與預設同 `w-orm-postgresql`；逾時者 `code` 為 `'TIMEOUT'`，訊息為驅動所給。只有用戶端時限，逾時後寫入之結果不明。交易路徑於伺服器不回應時約 120 秒加 3 倍 `queryTimeoutMs` 後才落定。
 
 **T4「實例已關閉」條不適用本套件**：本套件不提供 `close()`，每次操作各自建立 MongoClient 並於 `finally` 關閉，不保有跨呼叫之行程內狀態，故無「實例已關閉」之狀態存在，亦無該條所欲防範之空轉逾時與靜默 fail-open。
 
@@ -631,9 +671,9 @@ T7 之原子性以主鍵之唯一索引達成，索引一律建立且無關閉�
 
 T8 無須宣告：單一行程內併發與跨行程併發皆成立，故依 T8 未於 README 宣告。原子性全由 MongoDB 伺服器端提供，本套件每次操作各自建立連線且不保有行程內狀態，故兩種範圍於後端為同一情形。已測試依據含 2 個獨立行程對相同 20 個主鍵併發 `insert`、`nInserted` 總和為 20 且資料表僅 20 筆，以及 2 個行程對同一主鍵各寫入 20 個不同欄位、40 欄位全數保留。
 
-本套件另有 GridFS 專屬函數 `selectByPkGfs`、`insertGfs`、`delGfs`、`delAllGfs`，依 §7 不在本規格範圍內，惟參數形狀、回傳結構與 `autoGenPk` 行為皆已比照對應之六函數：數據物件為 `{ id, u8a }`，`insertGfs(data)` 收物件或陣列並回 `{ n, nInserted, ok }`、具「已存在則跳過」語義（以 `<cl>.files` 之 `filename` 唯一索引達成），`selectByPkGfs(pk)` 查無回 `null`，`delGfs(data)` 收物件或陣列並回等長陣列，`delAllGfs(find)` 回 `{ n, nDeleted, ok }`。`insertGfs` 一併套用 `autoGenPk`，否則同一實例將出現「一般 `insert` 拒絕、GFS 照補」之分裂，且補出之主鍵呼叫端無從取得。
+本套件另有 GridFS 專屬函數 `selectByPkGfs`、`insertGfs`、`delGfs`、`delAllGfs`，不在本規格範圍內（見檔首），惟參數形狀、回傳結構與 `autoGenPk` 行為皆已比照對應之六函數：數據物件為 `{ id, u8a }`，`insertGfs(data)` 收物件或陣列並回 `{ n, nInserted, ok }`、具「已存在則跳過」語義（以 `<cl>.files` 之 `filename` 唯一索引達成），`selectByPkGfs(pk)` 查無回 `null`，`delGfs(data)` 收物件或陣列並回等長陣列，`delAllGfs(find)` 回 `{ n, nDeleted, ok }`。`insertGfs` 一併套用 `autoGenPk`，否則同一實例將出現「一般 `insert` 拒絕、GFS 照補」之分裂，且補出之主鍵呼叫端無從取得。
 
-GridFS 之寫入係先寫 chunks 再寫 files 文件，故違反唯一索引時 chunks 已先行寫入，`insertGfs` 於攔得重複鍵錯誤後以該次之 `files_id` 清除所遺留之孤兒 chunks，並以測試斷言重複插入與併發插入後 files 與 chunks 之增量皆為預期值。
+GridFS 之寫入係先寫 chunks 再寫 files 文件，故違反唯一索引時 chunks 已先行寫入。`insertGfs` 已存在者略過，任一檔失敗即清除本批全部（兩種部署皆以清除達成）；`delGfs`、`delAllGfs` 遇他方先刪者視為未命中。測試斷言重複插入、併發插入與中途失敗後 files 與 chunks 之增量皆為預期值。
 
 `save` 無 GridFS 對應函數：GridFS 無法於單一原子操作內取代既有內容，提供 `saveGfs` 將違反 T7，故不提供，更新以 `delGfs` 後再 `insertGfs` 完成。
 
@@ -641,25 +681,37 @@ GridFS 之寫入係先寫 chunks 再寫 files 文件，故違反唯一索引時 
 **`insertBulk`：已實作。** 全有全無之達成方式依部署而異，由套件於執行期以 `hello` 回應判定拓樸（`setName` 存在或 `msg` 為 `isdbgrid` 即表交易可用），每個實例判定一次並快取：
 
 - **具 replica set 或分片叢集者以交易達成**——`session.withTransaction` 包覆 `insertMany({ ordered: true })`，任一筆衝突即整批回滾，無須補償動作。
-- **standalone 無交易可用，以補償動作達成**——`insertMany({ ordered: false })` 失敗後刪除本次已寫入者再 `reject`。刪除之依據為**本次由驅動於送出前在用戶端所產生之 `_id`**，而非由 `writeErrors` 之索引反推輸入之主鍵值：後者於錯誤不帶 `writeErrors` 時（如網路中斷）會把全部輸入主鍵當成本次寫入而刪除，其中已存在者屬呼叫前既有資料，將造成資料損毀。已實測確認衝突筆所獲配之 `_id` 與庫內既有同主鍵者之 `_id` 不同，故按 `_id` 刪除不會誤及既有資料；刪除未寫入者為無操作，故不須精確得知哪幾筆已寫入。**限制**：行程若於補償途中中止則已寫入之部份可能殘留，已於 README 明白載明。
+- **standalone 無交易可用，以補償動作達成**——`insertMany({ ordered: false })` 失敗後刪除本次已寫入者再 `reject`。刪除之依據為**本套件於送出前在用戶端補上之 `_id`**（晚於 1.2.87；先前由驅動產生，連線字串設 `forceServerObjectId=true` 時驅動不補，失敗後即刪不到），而非由 `writeErrors` 之索引反推輸入之主鍵值：後者於錯誤不帶 `writeErrors` 時（如網路中斷）會把全部輸入主鍵當成本次寫入而刪除，其中已存在者屬呼叫前既有資料，將造成資料損毀。已實測確認衝突筆所獲配之 `_id` 與庫內既有同主鍵者之 `_id` 不同，故按 `_id` 刪除不會誤及既有資料；刪除未寫入者為無操作，故不須精確得知哪幾筆已寫入。**限制**：行程若於補償途中中止則已寫入之部份可能殘留，已於 README 明白載明。
 
 **未以別名或轉呼叫 `insert` 實作**：如此則主鍵衝突時不會 `reject` 而是靜默跳過，呼叫端之錯誤前提於本套件上永遠不會浮現。
 
-**本函數於本後端不會較 `insert` 快**（`insert` 本即一次往返且計數精確），提供之理由為語義與跨套件之可替換性。
+**本函數於本後端不會較 `insert` 快**，提供之理由為語義與跨套件之可替換性。
 
 兩條路徑皆已測試：standalone 之補償路徑見 `test/api-basic.test.mjs` 之 `insertBulk`，交易路徑見 `test/api-insertbulk-rs.test.mjs`。後者另起 `--replSet rs0` 之容器，並先斷言 `hello.setName` 存在以證明確走交易路徑，涵蓋撞既有主鍵、同批重複主鍵、200 筆批次末筆衝突之回滾，皆斷言失敗後筆數增量為 0 且既有數據未被改動。該容器不開啟認證，因 `--replSet` 配合 root 帳號須另備 keyFile 以供成員間內部認證，於測試無必要；連線採 `directConnection=true`，因容器內之成員位址為 `127.0.0.1:27017`，由宿主機依該位址無法連線，不可令驅動走成員探索。
 
-**GridFS 不提供 `insertBulkGfs`**：依 §7 專屬函數不在本規格範圍內，§9 亦僅要求「若與六函數概念對應則參數形狀比照」而未要求補齊所有概念。GridFS 每筆寫入為 chunks 與 files 兩階段，全有全無所須清理之對象較一般資料表複雜，且無對應之使用場景。
+**GridFS 不提供 `insertBulkGfs`**：專屬函數不在本規格範圍內，檔首亦僅要求「若與六函數概念對應則參數形狀比照」而未要求補齊所有概念。GridFS 每筆寫入為 chunks 與 files 兩階段，全有全無所須清理之對象較一般資料表複雜，且無對應之使用場景。
 
-**條件（find）白名單（T11）：待套**（2026-10-17）。`select`、`delAll`、`delAllGfs`（含 `_findGfs`）於建立 `MongoClient` 之前呼叫 `cvOrmFind`，`collection.find`、`deleteMany`、`bucket.find` 只用複本。審計現況：driver 自身拒絕 `null`、陣列、字串等頂層值，但 `Map`、`Set`、類別實例、僅 Symbol 鍵、原型帶條件者通過；函數值與 Symbol 值被 BSON 序列化略過而使條件消失、`undefined` 值被當 `null`，`delAll` 可刪光全表（17 個形狀）；`$where`（字串）等伺服器端運算子全開放。
+**條件（find）白名單（T11）：已套**。`select`、`delAll`、`delAllGfs`（含 `_findGfs`）於建立 `MongoClient` 之前呼叫 `cvOrmFind`，`collection.find`、`deleteMany`、`bucket.find` 只用檢核回傳之複本；`null`、陣列、`Map`、類別實例、僅 Symbol 鍵、值為函數或 `undefined` 者與白名單外之運算子（如 `$where`）整批 `reject`。
 
 ### w-orm-postgresql
 
 主鍵欄位由建構時之 `opt.pk` 指定，預設為 `time`，**已支援由呼叫端指定**，`select` 以外之六函數皆以該欄位認定主鍵，已於類別註解與 `selectByPk` 註解載明。
 
-已符合 T1–T10 與七函數之全部規格，無待處理項目。
+已符合 T1–T13 與七函數之全部規格，無待處理項目。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七個函數與專屬函數 `createTable` 皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`selectByPk` 之「主鍵未命中」與「主鍵值型別與欄位不符」皆不設 `isErr` 而回傳 `null`，故不會誤發 `error`；`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中亦同。
+**2026-12-26 增訂之五項：符合一項，不適用一項，三項待處理**（不在上句範圍內；1.0.109，讀碼判定，未連資料庫）：
+
+- `[row, row]` 而未帶主鍵（T6）：不適用，本套件不補主鍵；三個寫入函數皆整批 `reject`（讀碼，並以不連線之呼叫確認）。
+- `save` 之 `undefined` 欄：原值保留且不寫 `null`，惟結果不符合（讀碼）。`undefined` 欄與同值欄並存者，仍送出更新而回 `nModified` 為 `1`；`autoInsert` 為 `false` 而主鍵以外之欄皆為 `undefined` 者，該筆回 `ok: 0`（`no column to update`）。
+- `[{}]`（T5）：不符合（讀碼，並以不連線之呼叫確認）。`insert`、`insertBulk` 回 `{ n: 0, nInserted: 0, ok: 1 }`，`save`、`del` 回 `[]`；較長陣列內之同一元素則使寫入函數整批 `reject`。
+- 空批之選項檢核（T5）：`insert` 符合；`save` 不符合，`option` 與 `option.autoInsert` 讀取即拋錯者於空批回 `[]`，有資料時 `reject`（讀碼，並以不連線之呼叫確認）。`insertBulk`、`del` 沒有選項。
+- `save` 同批同主鍵：符合（讀碼）。各筆依輸入次序逐一送出，每筆各自預讀。
+
+**時限**（2026-12-25）：`opt.connectTimeoutMs`（預設 30000，含登入）、`opt.queryTimeoutMs`（預設 300000，逐句計）；後者同時以 `statement_timeout` 交給伺服器，由伺服器取消者 `code` 為 `57014`，該句確定未生效；伺服器不回應者於再等 5 秒後由本套件中斷連線，`code` 為 `TIMEOUT`，寫入之結果不明。逾時後同一連線不再送出任何語句，`del` 之其餘各筆回 `ok: 0`。
+
+**失敗之形狀**（2026-12-25）：`delAll`、`createTable` 與其他函數同樣 `reject` 錯誤物件；操作結果於關閉連線之前已定，關閉失敗只進診斷輸出，不取代結果或原錯誤；連線階段以任何原因失敗者先中斷連線再 `reject`。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值。
+
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為非空字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七個函數與專屬函數 `createTable` 皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`selectByPk` 之「主鍵未命中」與「主鍵值型別與欄位不符」皆不設 `isErr` 而回傳 `null`，故不會誤發 `error`；`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中亦同。
 
 **不提供`autoGenPk`**，依 T6 之例外辦理，且兩種情形皆成立：
 
@@ -676,9 +728,9 @@ T7 之原子性以 `ON CONFLICT` 達成：`insert` 為 `INSERT ... ON CONFLICT (
 
 T8 無須宣告：單一行程內併發與跨行程併發皆成立，故依 T8 未於 README 宣告。原子性全由 PostgreSQL 伺服器端提供，**寫入路徑不保有行程內狀態**且每次呼叫各自開啟連線，故兩種範圍於後端為同一情形。已測試依據含 2 個獨立行程對相同 20 個主鍵併發 `insert`、`nInserted` 總和為 20 且資料表僅 20 筆，以及 2 個行程對同一主鍵各寫入 5 個不同欄位、10 欄位全數保留。
 
-惟 `opt.useCache` 開啟時，`select` 與 `selectByPk` 之快取為行程內狀態：本行程之寫入會重設快取，他行程之寫入則不會，故跨行程下得讀到過期數據。此僅影響讀取之新鮮度，不影響上述寫入之原子性——快取不參與寫入路徑，`insert`、`save`、`del` 之判定與寫入一律由資料庫端完成。該選項預設為關閉，且已於類別註解載明適用於單程序操作。
+惟 `opt.useCache` 開啟時，`select` 與 `selectByPk` 之快取為行程內狀態：本實例之寫入會重設快取，讀取進行中有寫入完成者其結果不進快取；他實例與他行程之寫入則不會重設，故跨行程下得讀到過期數據。此僅影響讀取之新鮮度，不影響上述寫入之原子性——快取不參與寫入路徑，`insert`、`save`、`del` 之判定與寫入一律由資料庫端完成。該選項預設為關閉，且已於類別註解載明適用於單程序操作。
 
-本套件另有專屬函數 `createTable`，依 §7 不在本規格範圍內，其 `pk` 參數未給時採 `opt.pk`；因 T7 之原子性倚賴主鍵之唯一約束，該參數若給予與 `opt.pk` 不同之欄位，將建出其餘函數無法正確操作之資料表，已於函數註解載明。
+本套件另有專屬函數 `createTable`，不在本規格範圍內（見檔首），其 `pk` 參數未給時採 `opt.pk`；因 T7 之原子性倚賴主鍵之唯一約束，該參數若給予與 `opt.pk` 不同之欄位，將建出其餘函數無法正確操作之資料表，已於函數註解載明。
 
 
 **`insertBulk`：已實作。** 全有全無以「單一多值 `INSERT`（不加 `ON CONFLICT`）配合交易包覆」達成：不加 `ON CONFLICT` 時，任一筆撞主鍵之唯一約束即整句失敗且不寫入任何一筆，同批含重複主鍵者亦於此被偵測為衝突，無須另行比對。未以 `insert` 之別名或轉呼叫實作，兩者之語句與衝突政策各自獨立。
@@ -691,132 +743,170 @@ PostgreSQL 之協定以 int16 記綁定參數個數，上限為 65535，故單�
 
 `insert` 於採用共用之分批機制前未分批，3 欄之資料表送 25000 筆即以 `bind message has 9464 parameter formats but 0 parameters` 拒絕且 0 筆寫入；改用後兩函數於同一輸入下皆分批完成 25000 筆。
 
-**`insert` 之 `option.returnList`：已實作。** 於 `INSERT ... ON CONFLICT DO NOTHING` 附加 `RETURNING 主鍵`——該子句僅回傳實際插入之列，故以其主鍵值映回輸入序即得逐筆判定；分批送出時逐批收集再串接。同批含重複主鍵者 `RETURNING` 僅回一次，故映回時以首次出現者之 `nInserted` 為 `1`，其餘為 `0`。`insertBulk` 不附此子句，因其成功時逐筆恆為已插入而無資訊量。
+**`insert` 之 `option.returnList`：已實作。** 先以與預設模式相同之 `INSERT ... ON CONFLICT DO NOTHING` 送出，不附 `RETURNING`：該批 `rowCount` 等於筆數者全為插入，為 `0` 者全為跳過，皆不再送其他語句。部分插入者（混合批）無從由計數得知是哪幾筆，故 `ROLLBACK` 後另開交易，依輸入序逐筆送單列 `INSERT ... ON CONFLICT DO NOTHING`，以各句之 `rowCount` 為該筆結果，全部成功才 `COMMIT`。主鍵是否相同一律由資料庫依欄位型別判定（時區寫法不同之 `TIMESTAMPTZ`、大小寫不同之 `UUID`、`1.50` 與 `1.5` 等），不於 JavaScript 端轉換比對。
 
-映回時之比對**依主鍵欄位之實際型別分流**：PostgreSQL 所回傳之型別未必與輸入相同，主鍵為 `TIMESTAMPTZ` 時輸入為字串而回傳為 `Date` 物件，直接比對必然落空而使每一筆皆誤判為跳過，且該錯誤於僅驗聚合計數之測試下不會顯現。故先以 `rows[0][主鍵] instanceof Date` 判定欄位型別，再令兩側共用同一正規化函數。
-
-不採「一律嘗試解析為日期」之通用寫法：主鍵為文字欄位而值形如 `2025` 與 `2025-01-01` 者，將正規化為同一時刻而碰撞，令已存在者誤判為新插入。已就此加測——文字主鍵之資料表已存在 `2025` 時，送 `2025` 與 `2025-01-01` 得 `[0, 1]`。
-
-**條件（find）白名單（T11）：待套**（2026-10-17）。`cvFind` 第一步改接 `cvOrmFind`，形狀層（`readOwn`、`chkList` 等）移除，保留 pg 專屬第二階段（63 bytes 識別字、`$..$` 欄引用字串、`$nin` 表名改寫守門、`$eq`→`$equals` 轉譯、`Infinity` 欄名）；`$and`／`$or` 為真陣列，須自行轉回 mongo-sql 所需之索引物件。審計現況（無任何形狀使 `delAll` 刪光全表，為系列最嚴謹者）須移除：`$like $ilike $null $notNull $equals`、欄位層 `$not`、`$in`／`$nin` 含 null、`BigInt`／`Buffer` 值、JSON 取值鍵與 `::` 轉型鍵；須補：`$eq`、首尾 `$` 之字串值；布林 `$ne` 改為不含 NULL 之 SQL 三值。
+**條件（find）白名單（T11）：已套**。`select`、`delAll` 於連線之前以 `cvOrmFind` 檢核並只用其複本，再經 `lowerFind` 轉為方言中立之表示而組成 SQL；PostgreSQL 專屬之限制（欄名 63 bytes、系統欄、綁定參數上限）於轉譯層檢核。`null` 與布林之 `$ne`、`$nin` 依 T11.4 之 SQL 三值。
 
 ### w-orm-reladb
 
-主鍵欄位由建構時之 `opt.pk` 指定，預設為 `id`，**已支援由呼叫端指定**，`select` 以外之六函數皆以該欄位認定主鍵，已於 `selectByPk` 註解與 README 載明。本套件經 sequelize 操作 mssql、sqlite、mysql、mariadb、postgres 五種後端。
+主鍵欄位由建構時之 `opt.pk` 指定，預設為 `id`，**已支援由呼叫端指定**，`select` 以外之六函數皆以該欄位認定主鍵，已於 `selectByPk` 註解與 README 載明。本套件經 sequelize 操作 mssql、sqlite、mysql、mariadb、postgres 五種後端；本節之實測皆以 sqlite 與 mssql 進行，其餘三種未實測。
 
-已符合 T1–T10 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
+已符合 T1–T13 與七函數之規格，含 `insert` 之 `option.returnList`；待處理項目僅下段所列者。
 
-`opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值——為 UUIDv7 格式之 36 碼字串，具單調遞增性，主鍵接近順序遞增可減少 B-tree 索引之頁面分裂；為 `false` 時 `insert` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，`insert` 與 `save` 之 `option` 未提供覆寫。`del` 不受此設定影響。
+**2026-12-26 增訂之五項：符合一項，四項待處理**（1.1.104，sqlite 後端，Windows 11、Node 26 實跑）：
+
+- `[row, row]` 而未帶主鍵（T6）：不符合。兩列得同一主鍵，`insert` 回 `{ n: 2, nInserted: 1, ok: 1 }`，`insertBulk` 整批 `reject`（`Validation error`），`save` 之第 2 筆 `nInserted` 與 `nModified` 皆為 `0` 而只存入一列。
+- `save` 之 `undefined` 欄：原值保留且不寫 `null`，惟該欄仍參與比對而不符合。主鍵以外之欄皆為 `undefined`，或 `undefined` 欄與同值欄並存者，內容未變而回 `nModified` 為 `1`。
+- `[{}]`（T5）：不符合。`insert`、`insertBulk` 回 `{ n: 0, nInserted: 0, ok: 1 }`，`save`、`del` 回 `[]`，`autoGenPk` 為 `false` 時亦不 `reject`。
+- 空批之選項檢核（T5）：不符合。`insert` 之 `option` 與 `option.returnList` 已檢核；`insert` 之 `option.instance`、`option.transaction`，以及 `insertBulk`、`save`、`del` 之 `option` 與其全部選項，讀取即拋錯者於空批回空結果，有資料時 `reject`。空批亦不判定實例是否已關閉、交易是否已結束，四函數皆回空結果；前者與 T4「實例已關閉」條不符。
+- `save` 同批同主鍵：符合。
+
+`opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值——為 UUIDv7 格式之 36 碼字串，具單調遞增性，主鍵接近順序遞增可減少 B-tree 索引之頁面分裂；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。
+
+主鍵只認自有可列舉之屬性，`undefined`、`null`、空字串與繼承而得者皆視為未帶。給了而非字串或有限數字者（布林、物件、`NaN` 等）不補值亦不替換：`insert`、`insertBulk` 整批 `reject`，`save`、`del` 為該筆 `ok: 0`。型別與主鍵欄不符者，`insert`、`insertBulk`、`save` 整批 `reject`，`del` 為該筆 `ok: 0`，`selectByPk` 回 `null`。
 
 **不採 T6 之例外**，仍提供 `autoGenPk`。雖然本套件之主鍵欄位得由呼叫端指定而其型別隨欄位而異，但與 w-orm-postgresql 不同者為：**本套件持有 sequelize 之 model 定義，得由 `rawAttributes[opt.pk].type.key` 讀得主鍵之型別**，故 T6 例外第 2 種情形（套件無從得知主鍵之型別或值域）於此不成立。因自動產生之值為字串，`procPk` 於補值前檢查主鍵欄位確為字串類型（`STRING`、`TEXT`、`CHAR`、`UUID`、`CITEXT`），不符者以明確訊息拋出整批性錯誤，而非任由資料庫回報型別錯誤。主鍵欄位之長度須能容納 36 碼，已於 README 載明。
 
-`save` 之「內容相同」判定採合併後比對：以待寫入物件之非主鍵欄位淺層覆蓋現值後與現值比對，並先以 model 之欄位名濾除非欄位之鍵。合併取淺層而非深層，係為與後端整欄取代之寫入行為一致——判定基準與實際寫入行為若不一致，`nModified` 即無法忠實反映是否真的寫入。快速路徑之預讀僅用於判斷是否略過寫入，寫入內容一律由該次寫入語句自身決定。
+**model 檔只讀不寫**：model 之任一欄皆未標主鍵者，於記憶體內以 `opt.pk` 欄為主鍵，不改寫使用者之檔案。
+
+`save` 之「內容相同」判定採合併後比對：以待寫入物件之非主鍵欄位淺層覆蓋現值後與現值比對，只取自有可列舉且屬 model 之欄。合併取淺層而非深層，係為與後端整欄取代之寫入行為一致——判定基準與實際寫入行為若不一致，`nModified` 即無法忠實反映是否真的寫入。預讀僅用於判斷是否略過寫入，寫入內容一律由該次寫入語句自身決定。
 
 T7 之原子性採**條件寫入配合衝突偵測與重試**。所依據之後端限制為：**sqlite 無從於單一語句內回報本次係插入或更新**——SQLite 引擎並無 PostgreSQL `xmax` 或 SQL Server `OUTPUT $action` 之對應物，`RETURNING rowid` 於 `DO UPDATE` 兩種路徑皆回傳 rowid 而無從區分，`changes()` 亦同，官方論壇所認可之唯一解法為於資料表增設輔助欄位，而本套件之 models 由呼叫端提供、無權變更其 schema；sequelize 之 `upsert` 於 sqlite 因此回傳 `created` 恆為 `null`。若堅持以單一 upsert 語句達成 T7，即無從提供 `insert` 與 `save` 所要求之 `nInserted`。
 
-其實作為：`insert` 逐筆 `create`，單一 INSERT 由主鍵之唯一約束原子完成「檢查主鍵不存在」與「寫入」，撞既有主鍵者視為已存在而跳過；`save` 先預讀以判斷內容是否相同，存在者發單一 `UPDATE ... WHERE 主鍵`、不存在且開啟 `autoInsert` 者發單一 `INSERT`，兩者皆為條件式原子語句而非由預讀值決定成敗。**衝突之偵測方式**為：插入撞既有主鍵以 sequelize 之 `UniqueConstraintError` 辨識（mssql、sqlite、mysql、mariadb、postgres 之 `query.js` 皆將唯一鍵衝突轉為此類別，故與 dialect 無關），更新未命中任何列以 `affectedCount` 為 `0` 辨識。**重試上限為 3 次**，重試後改走另一條路徑即收斂。主鍵之唯一約束由 models 之 `primaryKey` 提供，`createStorage` 依 model 建表，無關閉選項。
+其實作為：`insert` 與 `save` 之新增共用 `createOne`，以單一 `INSERT` 由主鍵之唯一約束原子完成「檢查主鍵不存在」與「寫入」；`save` 先預讀以判斷內容是否相同，存在者發單一 `UPDATE ... WHERE 主鍵`、不存在且開啟 `autoInsert` 者改為新增，成敗皆由該語句決定而非由預讀值決定。**衝突之偵測方式**為：新增得 sequelize 之 `UniqueConstraintError` 後，於同一交易內以主鍵查詢該列是否存在；更新未命中任何列以 `affectedCount` 為 `0` 辨識。**重試上限為 3 次**：新增撞唯一約束而查無該主鍵者（該列可能剛被他方刪除）重做新增，`save` 之更新未命中或新增時主鍵已由他方寫入者重新預讀後改走另一條路徑；`save` 用盡次數者該筆 `ok: 0`（`can not save data[k].<主鍵欄> in 3 tries`）。主鍵之唯一約束由 models 之 `primaryKey` 提供，`createStorage` 依 model 建表，無關閉選項。
+
+**只有主鍵已存在者可跳過**：`UniqueConstraintError` 亦來自其他唯一欄位，於 sqlite 另含 `CHECK`、`NOT NULL` 與觸發器，故一律以主鍵查詢為準而不看錯誤內容；該查詢不套用 model 之預設 scope 與查詢類 hook，並含已軟刪除之列。查無主鍵者以原錯誤處置：`insert` 整批 `reject`，資料庫所給之原因在 `err.parent.message`；`save` 為該筆 `ok: 0`，`err` 取資料庫所給之訊息，可能含資料值。
+
+**`insert` 多筆之全有全無**：2 筆以上時全部寫入包於單一交易，任一筆因主鍵已存在以外之原因失敗即全部回復並整批 `reject`；單筆之單一語句本身即為全有或全無。會留下部分資料者有二：加密之 sqlite（`@journeyapps/sqlcipher` 不支援交易）與 postgres（交易內一句失敗則整個交易作廢，無法略過已存在者），中途失敗時其前各筆已寫入。
+
+**交易之處置**（`insert` 多筆與 `insertBulk` 共用 `runInTx`）：
+
+- 呼叫端未給 `option.transaction` 時自開交易；已給時以巢狀交易（SAVEPOINT）包覆，回復範圍限於本次呼叫，提交與否仍由呼叫端決定。若於呼叫端之交易內直接寫入，中途失敗之前段會留在該交易內；回復呼叫端之交易則會連帶撤銷其先前之寫入。
+- `option.transaction` 或其外任一層已提交或已回復者，`insert`、`insertBulk`、`save`、`del`、`delAll` 於任何寫入之前整批 `reject`；`select` 與 `selectByPk` 不檢查外層。
+- mssql 之死結（錯誤碼 1205）於自開之交易整批重做，至多 3 次；呼叫端所給之交易已由伺服器整個回復，須由呼叫端重做。
+- 提交之回覆遺失（連線於該時斷開）者 `reject`，而資料可能已寫入；以相同主鍵再次呼叫 `insert` 不會重複寫入。
 
 T8 已完成：README 已宣告兩範圍之適用情形。**跨行程併發成立**，且與 `opt.useStable` 無關——`insert` 與 `save` 皆以單一條件式語句寫入，勝負由資料庫之主鍵唯一約束判定，不倚賴任何行程內機制。**單一行程內併發於 `opt.useStable` 為 `true`（預設）時成立**，由套件內建之佇列（同時最大執行數 1）序列化達成；**為 `false` 時不成立**，因每個實例共用單一連線變數，於呼叫開始時開啟、結束時關閉，並行呼叫會關掉他者仍在使用之連線。
 
 失效之具體後果：實測同一行程內 30 個並行呼叫，sqlite 拋 `SQLITE_MISUSE: Database handle is closed` 並使 12 次整批 `reject`，mssql 回報 `ConnectionManager.getConnection was called after the connection manager was closed!` 為逐筆失敗，兩者最終皆僅寫入 29 筆（預期 30），即靜默漏寫。迴避方式為維持 `useStable` 之預設 `true`，或由呼叫端自行序列化。
 
-實測依據：跨行程為 2 個獨立行程對相同 20 個主鍵併發 `insert`，`nInserted` 總和為 20 且資料表僅 20 筆；再由 2 個行程對同一批 20 個主鍵各寫入 1 個不同欄位，40 次操作全數 `ok` 為 `1`、每個主鍵僅一次 `nInserted` 為 `1`，且 20 筆之兩欄位全數保留；sqlite 重複 6 輪以排除時序相依之 `SQLITE_BUSY`（平台 Windows 11、Node 24、sequelize 6、MSSQL 2022、SQLite 經 sqlite3 綁定）。
+實測依據：跨行程為 2 個獨立行程對相同 20 個主鍵併發 `insert`，`nInserted` 總和為 20 且資料表僅 20 筆；再由 2 個行程對同一批 20 個主鍵各寫入 1 個不同欄位，40 次操作全數 `ok` 為 `1`，且 20 筆之兩欄位全數保留；sqlite 重複 6 輪以排除時序相依之 `SQLITE_BUSY`（平台 Windows 11、Node 24、sequelize 6、MSSQL 2022）。
 
-註：此限制非受後端或其驅動層所限，而係本套件之連線管理所致——w-orm-mongodb 與 w-orm-postgresql 每次操作各自建立連線且不保有行程內狀態，故兩種範圍於後端為同一情形而無此區分。本套件因提供 `option.instance` 與 `option.transaction` 之共用連線擴充而保有行程內狀態，改為每次呼叫各自持有連線須一併調整該擴充，屬架構層級改動，暫以佇列預設開啟迴避。
+註：此限制非受後端或其驅動層所限，而係本套件之連線管理所致——w-orm-mongodb 與 w-orm-postgresql 每次操作各自建立連線且寫入路徑不保有行程內狀態，故兩種範圍於後端為同一情形而無此區分。本套件因提供 `option.instance` 與 `option.transaction` 之共用連線擴充而保有行程內狀態，改為每次呼叫各自持有連線須一併調整該擴充，屬架構層級改動，暫以佇列預設開啟迴避。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用。改用前曾實測其後果：呼叫端未註冊 `'error'` 監聽時，`save` 之逐筆失敗會被升級為整批 `reject`，違反 T4 之「單筆失敗不中斷整批」。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七個函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不設 `isErr`，故不會誤發 `error`。
+**時限**：本套件沒有時限選項，各項等候皆有既定上限，已於 README 載明：mssql 連線 15 秒、每句 15 秒（逾時後另給 5 秒取消，仍無回應即中斷連線）、等候連線池 60 秒，sqlite 檔案被他方鎖定時每句約 6 秒。`save` 與 `del` 逐筆等候，總時間為筆數之倍數。mysql、mariadb、postgres 未實測。
 
-本套件之七函數另有專屬之 `option.instance` 與 `option.transaction` 兩參數，供呼叫端共用連線實例與交易，未給時各函數自行初始化與關閉；此為向後相容之選配擴充，未給予時行為與規格所定完全相同，故不與規格所定函數之語義衝突。另有專屬函數 `createStorage`、`genModelsByDB`、`genModelsByTabs`、`init`、`genTransaction`，依 §7 不在本規格範圍內，且皆不與規格所定函數之概念對應。
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用。改用前曾實測其後果：呼叫端未註冊 `'error'` 監聽時，`save` 之逐筆失敗會被升級為整批 `reject`，違反 T4 之「單筆失敗不中斷整批」。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為非空字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值；逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件。`error` 於七個函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不設 `isErr`，故不會誤發 `error`。
 
-建構時 `opt.url` 解析失敗一律 `throw`：其屬呼叫端未履行契約，且解析失敗後各函數皆無從運作；建構為同步而無從以 `Promise.reject` 回報，拋出即為 `reject` 之同步對應。原先僅 `console.log` 而回傳未綁定各函數之 `EventEmitter`，錯誤不經任何管道抵達呼叫端，呼叫端僅得到 `w.select is not a function` 之無關訊息，與本規格「錯誤不得靜默」之通則相違。
+**失敗之形狀**：寫入函數之結果於關閉連線之前已定，關閉失敗只進診斷輸出，不取代結果或原錯誤；`select` 與 `selectByPk` 關閉失敗者仍 `reject`。後端、驅動與 model 檔所給之錯誤，其中之憑證於 `reject` 之值、`error` 事件與逐筆 `err` 內皆已遮罩（單獨出現之密碼須滿 4 字元），其餘文字為原文，可能含資料值。
+
+本套件之七函數另有專屬之 `option.instance` 與 `option.transaction` 兩參數，供呼叫端共用連線實例與交易，未給時各函數自行初始化與關閉；此為選配擴充，未給予時行為與規格所定完全相同，故不與規格所定函數之語義衝突。另有專屬函數 `createStorage`、`genModelsByDB`、`genModelsByTabs`、`init`、`genTransaction`，不在本規格範圍內，且皆不與規格所定函數之概念對應。
+
+建構時 `opt.url` 解析失敗一律 `throw`：其屬呼叫端未履行契約，且解析失敗後各函數皆無從運作；建構為同步而無從以 `Promise.reject` 回報，拋出即為 `reject` 之同步對應。訊息只回顯後端名稱（`<後端>://***`），不回顯主機與帳密。T13 之實作：帳號與密碼各自解碼後使用，無法解碼、解碼後含 NUL，或網址內另有未編碼之 `@`、`://` 者於建構時 `throw`；埠須為 1 至 65535 之整數。sqlite 未加密者不使用帳密，不解碼亦不檢核其內容，惟網址仍須有 `<帳號>:<密碼>` 之形式；`opt.useEncryption` 開啟者以解碼後之 `<帳號>:<密碼>` 為金鑰。
+
+寫入 `DATE`、`DATEONLY` 欄之值須為年份 1 至 9999 之有效時間，不合者 `insert`、`insertBulk`、`save` 皆整批 `reject` 且不寫入任何一筆。
 
 
-**`insertBulk`：已實作。** 全有全無以「單次 `bulkCreate`（不加任何跳過選項）配合交易包覆」達成：不加跳過選項時，任一筆撞主鍵之唯一約束即整句失敗，同批含重複主鍵者亦於此被偵測為衝突，無須另行比對。未以 `insert` 之別名或轉呼叫實作——`insert` 為逐筆 `create` 並攔截 `UniqueConstraintError` 以跳過既有主鍵，`insertBulk` 為單次 `bulkCreate` 且不攔截，兩者之語句與衝突政策各自獨立。
+**`insertBulk`：已實作。** 全有全無以「單次 `bulkCreate`（不加任何跳過選項）配合交易包覆」達成：不加跳過選項時，任一筆撞主鍵之唯一約束即整句失敗，同批含重複主鍵者亦於此被偵測為衝突，無須另行比對。未以 `insert` 之別名或轉呼叫實作——`insert` 為逐筆 `INSERT` 並略過主鍵已存在者，`insertBulk` 為單次 `bulkCreate` 且不略過，兩者之語句與衝突政策各自獨立。
 
-**交易包覆為必要而非優化。** 實測 mssql 因綁定參數數量上限（2100）而由驅動層自動將批次拆為多語句送出，1000 筆之批次於最後一筆撞主鍵時已有 **946 筆落盤**；sqlite 之批次為單一語句故天然原子。包覆後兩後端於失敗時皆為 0 筆新增，已以測試斷言。
+**交易包覆為必要而非優化。** 實測 mssql 因綁定參數數量上限（2100）而由驅動層自動將批次拆為多語句送出，未包交易時 1000 筆之批次於最後一筆撞主鍵時已有 **946 筆落盤**；sqlite 之批次為單一語句故天然原子。包覆後兩後端於失敗時皆為 0 筆新增，已以測試斷言。加密之 sqlite 不開交易，全有全無倚賴該單一語句之原子性。
 
-**呼叫端已給 `option.transaction` 時改以巢狀交易（SAVEPOINT）包覆**，令回滾範圍限於本次呼叫。若逕自於呼叫端之交易內分批寫入而中途失敗，前段將留在該交易內未回滾，全有全無即不成立；亦不得回滾呼叫端之交易，那會連帶撤銷其先前之寫入。已實測 sqlite 與 mssql 之 SAVEPOINT 回滾範圍皆正確——外層交易先前之寫入保留、內層失敗之批次全數不存在，並以測試斷言。
+**效能優於 `insert`**（Windows 11、Node 26、sequelize 6，3 輪取中位數，mssql 之 5000 筆為 1 輪；量測時同機另有其他工作，宜看比例而非絕對時間）：
 
-**效能優於 `insert`，且筆數愈多差距愈大**（Windows 11、Node 24、sequelize 6、MSSQL 2022、SQLite 經 sqlite3 綁定）：
+| 筆數 | 情境 | sqlite | mssql |
+|---|---|---|---|
+| 1000 | `insert`，全為新資料 | 427 ms | 2579 ms |
+| 1000 | `insert`，全數已存在 | 1265 ms | 5917 ms |
+| 1000 | `insertBulk`，全為新資料 | 27 ms | 130 ms |
+| 5000 | `insert`，全為新資料 | 1900 ms | 11627 ms |
+| 5000 | `insert`，全數已存在 | 5899 ms | 32809 ms |
+| 5000 | `insertBulk`，全為新資料 | 73 ms | 915 ms |
 
-| 筆數 | sqlite `insert` → `insertBulk` | mssql `insert` → `insertBulk` |
-|---|---|---|
-| 1000 | 5549 ms → 25 ms（226x） | 6802 ms → 190 ms（36x） |
-| 5000 | 29825 ms → 50 ms（592x） | 44116 ms → 489 ms（90x） |
+差距之來源為 `insert` 須逐筆寫入方能回報精確之 `nInserted`（見上方 T7 之說明——本後端之批次語句無從回報「本批有幾筆真的插入」），已存在之筆另需一次主鍵查詢；`insertBulk` 因採全有全無而無此需求。
 
-差距之來源為 `insert` 須逐筆寫入方能回報精確之 `nInserted`（見上方 T7 之說明——本後端之批次語句無從回報「本批有幾筆真的插入」），`insertBulk` 因採全有全無而無此需求。
+**`insert` 之 `option.returnList`：已實作。** 逐筆判定即 `createOne` 逐筆回傳之是否已寫入，與輸入等長、保序，開啟時僅改包裝為逐筆結果陣列而不摺成計數，零推導成本。同批重複主鍵者僅首筆 `nInserted` 為 `1`（逐筆循序送出，其後同鍵者撞唯一約束而跳過），與聚合模式之計數一致。回傳形式之切換為靜態，僅由該選項之取值決定。
 
-`opt.useEncryption` 開啟且後端為 sqlite 時不自開交易，因 `@journeyapps/sqlcipher` 不支援交易；該情形下全有全無倚賴 sqlite 單一批次語句之原子性。
-
-**`insert` 之 `option.returnList`：已實作。** 逐筆判定即 `insert` 逐筆 `create` 之成敗（撞既有主鍵者以 `UniqueConstraintError` 辨識為跳過），與輸入等長、保序，開啟時僅改包裝為逐筆結果陣列而不摺成計數，零推導成本。同批重複主鍵者僅首筆 `nInserted` 為 `1`（逐筆循序送出，其後同鍵者撞唯一約束而跳過），與聚合模式之計數一致。回傳形式之切換為靜態，僅由該選項之取值決定。`insertBulk` 不提供本選項，因其成功時逐筆恆為已插入而無資訊量。測試涵蓋兩種取值之形狀、等長保序與對位正確、同批重複主鍵僅首筆為 `1`、`filter` 計數等於聚合模式之 `nInserted`、輸入無效回 `[]`、逐筆元素鍵集合恰為 `{n, nInserted, ok}`、`change` 事件之 `res` 即實際回傳值，以及 `autoGenPk` 為 `false` 時仍為整批 `reject` 而不因本選項降為逐筆。
-
-**close() 後之快速失敗：已實作**（T4「實例已關閉」條）。本套件提供 `init()` 取得實例、`instance.close()` 關閉，並以 `option.instance` 供呼叫端共用，故「實例已關閉」之狀態確實存在，與 w-orm-mongodb、w-orm-mdb 之「不保有行程內狀態故不適用」不同。
-
-七函數入口共用 `procClosed(instance)` 守門：**判定依據為套件自身之閉包變數 `sequelize` 是否為 `null`**——`closeSequelize()` 於關閉後將其設為 `null`，故為精確訊號，不須倚賴驅動層之錯誤訊息比對。此點有其必要：sequelize 之 `ConnectionManager.close()` 係將 `getConnection` 換成拋出**原生 `Error`** 之函數（訊息為 `ConnectionManager.getConnection was called after the connection manager was closed!`），該錯誤並非 `ConnectionError` 之實例，無從以錯誤類別辨識。
+**close() 後之快速失敗：已實作，惟沒有資料之寫入呼叫除外**（T4「實例已關閉」條；除外者之現況見上方增訂五項之第四項）。本套件提供 `init()` 取得實例、`instance.close()` 關閉，並以 `option.instance` 供呼叫端共用，故「實例已關閉」之狀態確實存在。七函數共用 `procClosed(instance)` 守門：**判定依據為套件自身之閉包變數 `sequelize` 是否為 `null`**——`closeSequelize()` 於關閉後將其設為 `null`，故為精確訊號，不須倚賴驅動層之錯誤訊息比對。此點有其必要：sequelize 之 `ConnectionManager.close()` 係將 `getConnection` 換成拋出**原生 `Error`** 之函數（訊息為 `ConnectionManager.getConnection was called after the connection manager was closed!`），該錯誤並非 `ConnectionError` 之實例，無從以錯誤類別辨識。已關閉者整批 `reject`，訊息明示 closed，並依 T10.3 發出 `error` 事件。
 
 `selectByPk` 之守門**置於「主鍵值無效回 `null`」之判定之前**，否則兩者同形而使「已關閉」被誤讀為「查無資料」。
 
-另於 `save` 與 `del` 之逐筆錯誤處置加入 `isBatchLevelError` 判定：連線層錯誤（`Sequelize.ConnectionError` 家族，及訊息含 `connection manager was closed` 或 `SQLITE_MISUSE` 之原生錯誤）影響後續所有筆數，依 T4 之判別原則往外拋為整批性錯誤，而不降為該筆 `ok: 0`。
+`save` 與 `del` 之逐筆錯誤處置另以 `isBatchLevelError` 判定：連線層錯誤（`Sequelize.ConnectionError` 家族，及訊息含 `connection manager was closed` 或 `SQLITE_MISUSE` 之原生錯誤）影響後續所有筆數，依 T4 之判別原則往外拋為整批性錯誤，而不降為該筆 `ok: 0`。其前已處理之筆不回復。
 
-修正前之實測症狀（close 後再以該實例操作）：`select`、`selectByPk`、`insert`、`insertBulk`、`delAll` 已為 `reject` 且皆於 20ms 內完成而無空轉問題；惟 **`save` 與 `del` 將整批性錯誤降級為逐筆 `ok: 0` 而整批 `resolve`**——呼叫端若只看 Promise 是否 `reject` 即誤判整批成功，縱使逐筆檢查亦僅見「這幾筆失敗」而不知實例已死、後續每一筆皆不可能成功。修正後七函數於 close 後一律整批 `reject`，訊息明示 closed，並依 T10.3 發出 `error` 事件，已以測試斷言。
-
-**條件（find）白名單（T11）：待套**（2026-10-17）。`cvFind` 第一步改接 `cvOrmFind`（`maxList: 999`），其後 `cvDoc`／`cvField` 走訪複本，保留欄位型別、主鍵正規化、`DATE` 範圍、嚴格鍵、`dateNoTz`；兩方言（sqlite、mssql）皆跑案例表。審計現況須處置：頂層非物件（`null`、陣列、字串、數值、布林、函數、`BigInt`、`Symbol`）原視為 `{}` 而 `delAll` 刪光全表（`select(null, connState)` 之呼叫端須改 `{}` 或 `undefined`）；`$not $nor $regex $options $exists`、`RegExp` 值、陣列值即 `$in` 之語法糖、sequelize `Op` Symbol 運算子、`$in`／`$nin` 含 null 與空 `$nin`、`$and: [{}]`、`$or: [{}]` 等須改為 `reject`。
+**條件（find）白名單（T11）：已套**。`select`、`delAll` 於載入 model 與連線之前以 `cvOrmFind`（`maxList: 999`，`$in`／`$nin` 至多 10000 個值）檢核並只用其複本，其後共用 `cvFind` 依 model 之欄位轉為 sequelize 條件：欄名須與屬性名或資料庫欄名完全相符，值須合於欄位型別，`DATE` 欄之日期字串須帶時區，日期之年份須在 1 至 9999，不合者整批 `reject`。`$ne`、`$nin` 遇 `NULL` 依 T11.4 之 SQL 三值。model 之 `defaultScope` 與條件一律以 AND 結合；`defaultScope` 含 `limit`、`offset`、`group`、`having`、`include` 或以 `Op.and` 組成之 `where` 者，`delAll` 無法保證與 `select` 命中相同之列而整批 `reject`。
 
 ### w-orm-mdb
 
-主鍵欄位由建構時之 `opt.pk` 指定，預設為 `id`，**已支援由呼叫端指定**，`select` 以外之六函數皆以該欄位認定主鍵，已於類別註解與 `selectByPk` 註解載明。本套件經自帶之 `connMDB.exe`（C# 源碼於 `srcCs/MdbBridge.cs`，以 Windows 內建 csc 編譯）操作 Windows 內建之 Jet 4.0 引擎，僅支援 `.mdb`（Jet4）不支援 `.accdb`。資料不經主控台管線：輸入寫暫存 JSON 檔，查詢結果由 exe 逐列串流寫 jsonl 檔。
+主鍵欄位由建構時之 `opt.pk` 指定，預設為 `id`，**已支援由呼叫端指定**，`select` 以外之六函數皆以該欄位認定主鍵，已於類別註解與 `selectByPk` 註解載明。本套件經執行檔 `connMDB.exe`（C# 源碼於 `srcCs/MdbBridge.cs`，以 Windows 內建 csc 編譯）操作 Windows 內建之 Jet 4.0 引擎，僅支援 `.mdb`（Jet4）不支援 `.accdb`；僅能於 Windows 操作，其他系統可安裝與匯入，各資料庫操作則 `reject`（`operating system is not windows`）。
 
-已符合 T1–T10 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
+已符合 T1–T13 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
 
-**exe 為 one-shot：** 每次呼叫跑一次 exe，各自開啟與關閉連線，故本套件**不保有任何行程內狀態**。因此不提供 `option.transaction` 與 `genTransaction`——跨呼叫之交易於此架構下無從維持；交易僅用於**單次呼叫內部**（`insertBulk` 之全有全無、`delAll` 之分批刪除）。亦因無持久實例，T4 所稱「實例已關閉」之情形於本套件不存在。
+**2026-12-26 增訂之五項：全數符合**（1.0.125，Windows 11、Node 26、真 Jet 4.0 實跑）：
+
+- `[row, row]` 而未帶主鍵（T6）：各列於呼叫當下各自攤平複製，故各得一個主鍵；`insert`、`insertBulk` 回 `nInserted` 為 `2`，`save` 兩筆皆 `nInserted` 為 `1`，存入兩列。
+- `save` 之 `undefined` 欄：不進入 `UPDATE` 之 `SET`，亦不參與比對；只給此類欄，或其餘欄皆與現值相同者，`nModified` 為 `0`。
+- `[{}]`（T5）：補主鍵後寫入一列；`autoGenPk` 為 `false` 時三個寫入函數整批 `reject`，`del` 為該筆 `ok: 0`。
+- 空批之選項檢核（T5）：`insert`、`insertBulk`、`save`、`del` 之 `option` 與其全部選項皆先於資料檢核。
+- `save` 同批同主鍵：依輸入次序生效，以最後一筆為準。同批已有較前者將寫入同一主鍵時，較後者一律送出 `UPDATE`，不以寫入前所讀之現值判定是否相同；故兩筆內容相同者，第二筆之 `nModified` 亦為 `1`。
+
+**執行檔為 one-shot：** 每次啟動各自開啟與關閉連線，故本套件**不持有跨呼叫之資料庫連線**。因此不提供 `option.transaction` 與 `genTransaction`——跨呼叫之交易於此架構下無從維持；交易僅用於**單次呼叫內部**（`insert` 多筆、`insertBulk`、帶條件之 `delAll`）。`init()` 所得之實例只持有供匯入 model 之 sequelize，其 `close()` 只關閉自己者且可重複呼叫；亦因無持久連線，T4 所稱「實例已關閉」之情形於本套件不存在。
+
+**執行檔不隨 npm 套件發布：** 首次需要引擎之呼叫自 GitHub 下載，依套件內 `bin/manifest.json` 所載之 SHA-256 與大小核對後存入快取，其後取自快取。`WOrmMdb.ensureBins()` 可事先取得；環境變數 `W_BIN_CACHE`、`W_BIN_MIRROR`、`W_BIN_OFFLINE` 分別指定快取資料夾、鏡像與禁止連線。取得失敗者於執行任何語句之前整批 `reject`。
+
+**中介檔：** 請求與結果不經主控台管線，皆經作業系統暫存資料夾內之檔案——請求檔（加密之資料庫含其密碼）、結果檔與逐列寫出之查詢結果檔。不論成敗與逾時，執行後皆刪除；刪不掉者只輸出一行診斷，不改變該次結果。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值（UUIDv7 格式之 36 碼字串）；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。**不採 T6 之例外**，理由同 w-orm-reladb：本套件持有 sequelize 之 model 定義，得由 `rawAttributes[opt.pk].type.key` 讀得主鍵型別，故例外第 2 種情形不成立；`procPk` 於補值前檢查主鍵欄位確為字串類型，不符者以明確訊息拋出整批性錯誤。
 
-**Jet 之字串比對不分大小寫，本套件據此統一各函數之命中判定。** 已實測：`WHERE [id]='ID-PETER'` 命中既存之 `id-peter`，且主鍵唯一約束亦視兩者為同一鍵而拒絕插入。`selectByPk`、`insert`、`save`、`del` 皆走 Jet 故天然一致；惟 `select` 之複雜條件係由 Jet 取回全部數據後於**記憶體 sqlite** 內過濾（因 Access 之 SQL 方言不支援 `$in`、`$nin`、`$regex` 等），而 sqlite 預設之 BINARY 定序**分**大小寫，若不處理即出現「`selectByPk('ID-X')` 回傳物件而 `select({id:'ID-X'})` 查無」之矛盾，與 `selectByPk` 規格所禁止者同型。故過濾表之字串欄位一律以 `CITEXT`（於 sqlite 即 `TEXT COLLATE NOCASE`）承載，令兩層一致。**限制**：sqlite 之 `NOCASE` 僅折疊 ASCII 之 `A-Z`，而 Jet 之定序另折疊部分非 ASCII 字元，故僅大小寫相異之非 ASCII 主鍵於兩層仍可能不一致，已於類別註解載明。
+主鍵只認自有可列舉之屬性，`undefined`、`null`、空字串與繼承而得者皆視為未帶；給了而非字串或有限數字者不補值亦不替換，處置同 w-orm-reladb。字串主鍵超過 255 字元者 Jet 無從存放，視為不存在而不送 Jet：`insert`、`insertBulk` 整批 `reject`，`save` 於 `autoInsert` 為 `true` 時該筆 `ok: 0`、為 `false` 時為未命中，`del` 為未命中，`selectByPk` 回 `null`。
 
-`save` 之「內容相同」判定採合併後比對：以待寫入物件之非主鍵欄位淺層覆蓋現值後與現值比對，並先以 model 之欄位名濾除非欄位之鍵。合併取淺層以與 Jet 整欄取代之寫入行為一致。**不以 UPDATE 之影響列數決定 `nModified`**：已實測 Jet 之影響列數為「符合 WHERE 之列數」而非「內容真的有變之列數」（將欄位設為與現值相同之值仍回報影響 1 列），若逕取之，`nModified` 將無法忠實反映是否真的寫入。快速路徑之預讀僅用於判斷是否略過寫入，寫入內容一律由該次寫入語句自身決定。
+**主鍵是否相同一律由 Jet 判定。** Jet 之字串 `=` 不分大小寫（含非 ASCII），並忽略尾端半形空白、全半形與平片假名之別，主鍵唯一約束亦同。`selectByPk`、`insert`、`save`、`del` 皆以 Jet 之 `=` 或唯一約束判定；`select` 與 `delAll` 之條件於記憶體 sqlite 內過濾（因 Access 之 SQL 方言不支援部分運算子），其中主鍵之等值類條件（等值、`$eq`、`$ne`、`$in`、`$nin`）先交 Jet 判定命中之列再代入，故各函數對主鍵之命中一致。**其他欄位與主鍵之範圍運算子於記憶體內比較**：字串欄以 `CITEXT`（於 sqlite 即 `TEXT COLLATE NOCASE`）承載，只折疊 ASCII 之 `A-Z` 且不忽略尾端空白，與 Jet 之定序不同，已於類別註解載明。
+
+`save` 之「內容相同」判定採合併後比對：比對之欄與 `UPDATE` 之 `SET` 取自同一份清單（屬 model、不含主鍵、值非 `undefined`），全部與現值相同者不寫入。合併取淺層以與 Jet 整欄取代之寫入行為一致。**不以 UPDATE 之影響列數決定 `nModified`**：已實測 Jet 之影響列數為「符合 WHERE 之列數」而非「內容真的有變之列數」（將欄位設為與現值相同之值仍回報影響 1 列），若逕取之，`nModified` 將無法忠實反映是否真的寫入。預讀僅用於判斷是否略過寫入，寫入內容一律由該次寫入語句自身決定。
 
 T7 之原子性採**條件寫入配合衝突偵測與重試**。所依據之後端限制為：**Jet 無 upsert 語句，亦無從於單一語句內回報本次係插入或更新**——其 SQL 方言無 `ON CONFLICT`／`MERGE ... OUTPUT $action` 之對應物，`ExecuteNonQuery` 僅回影響列數而不帶路徑資訊。若堅持以單一語句達成 T7，即無從提供 `insert` 與 `save` 所要求之 `nInserted`。
 
-其實作為：`insert` 逐筆送單一 `INSERT`，由 Jet 之主鍵唯一約束原子完成「檢查主鍵不存在」與「寫入」，撞既有主鍵者視為已存在而跳過；`save` 先預讀以判斷內容是否相同，存在者發單一 `UPDATE ... WHERE 主鍵`、不存在且開啟 `autoInsert` 者發單一 `INSERT`，兩者皆為條件式原子語句而非由預讀值決定成敗。**衝突之偵測方式**為：插入撞既有鍵以 Jet 錯誤編號 **3022** 辨識，更新未命中任何列以影響列數為 `0` 辨識。該錯誤編號取自 `OleDbError.SQLState`（Jet provider 於此欄位承載有文件之引擎錯誤編號），由 exe 以 `errorCode` 回傳；**不採 `NativeError`**（為無文件之衍生值），亦**不比對錯誤訊息文字**（隨系統語系而異）。**重試上限為 3 次**，重試後改走另一條路徑即收斂。主鍵之唯一約束須由資料表自身提供（`PRIMARY KEY`），已於類別註解載明其為 `insert` 與 `save` 之前提；測試資產之建表語句（`toolg/genTestMdbAssets.mjs`）即含之。
+**衝突之偵測方式**為：插入撞既有鍵以 Jet 錯誤編號 **3022** 辨識，更新未命中任何列以影響列數為 `0` 辨識。該錯誤編號取自 `OleDbError.SQLState`（Jet provider 於此欄位承載有文件之引擎錯誤編號），由執行檔以 `errorCode` 回傳；**不採 `NativeError`**（為無文件之衍生值），亦**不比對錯誤訊息文字**（隨系統語系而異）。**3022 涵蓋主鍵與其他唯一索引之衝突，兩者無從由錯誤碼區辨**，故撞鍵後另以主鍵查詢核對：查得者方視為已存在，查無者即係撞及其他唯一索引，不得靜默跳過。主鍵之唯一約束須由資料表自身提供（`PRIMARY KEY`），已於類別註解載明其為 `insert` 與 `save` 之前提。
 
-**3022 涵蓋主鍵與其他唯一索引之衝突，兩者無從由錯誤碼區辨**，故 `insert` 於攔得 3022 後另以 `SELECT 主鍵 WHERE 主鍵 IN (...)` 核對該些主鍵是否確實存在（分批送出，比對依上述不分大小寫之基準）：存在者方視為「已存在則跳過」，不存在者即係撞及其他唯一索引，屬影響該筆以外之錯誤而以整批性錯誤 `reject`。若逕將全部 3022 視為主鍵已存在，該類寫入會被靜默吞掉——`insert` 之聚合模式無逐筆結果，呼叫端只會看到 `nInserted` 短少而無從得知原因。此核對僅於確有衝突時才發生，無衝突之常態不增加往返。
+`insert` 之實作依筆數而異：
 
-**批次一次往返：** exe 之協定支援 per-cmd 之 `stopOnError`（預設 `true`）與 per-run 之 `useTransaction`。`insert` 以 `stopOnError: false` 將全部插入語句於單次 exe 呼叫內循序送出且不因單筆衝突而中止，由逐筆結果直接得出精確之 `nInserted`；`save` 每回合以兩次呼叫完成（一次批次預讀、一次批次寫入），N 筆於無衝突時僅需 2 次呼叫而非 2N 次（exe 冷啟約 0.2 秒，逐筆各跑一次即差一個量級）。
+- **單筆**：送單一 `INSERT`，由主鍵之唯一約束原子完成「檢查主鍵不存在」與「寫入」；撞鍵而查得該主鍵者跳過，查無者整批 `reject`。
+- **多筆**：先以主鍵查詢（`IN`，每 200 個一句）排除已存在者，同批主鍵重複者只留首筆，其餘於**單一交易**內寫入。查詢只決定要送哪些列，寫入成立與否仍由唯一約束決定：撞鍵者整批回滾，重新核對並排除已存在者後再送；連續 5 次未能排除任何一筆即以 Jet 之錯誤 `reject`。同批內僅大小寫、全半形等不同而 Jet 視為相同之主鍵，亦只寫入首筆。
+- 任一筆因主鍵已存在以外之原因失敗者（其他唯一索引、型別不符等），整批 `reject` 且不寫入任何一筆。
 
-`insert` 之 `option.returnList` **已實作**。逐筆判定即 exe 之 per-cmd results（與輸入等長、保序），開啟時僅改包裝為逐筆結果陣列而不摺成計數，零推導成本。同批重複主鍵者僅首筆 `nInserted` 為 `1`（同一連線內循序執行，其後同鍵者撞 3022 而跳過），與聚合模式之計數一致。回傳形式之切換為靜態，僅由該選項之取值決定。測試涵蓋兩種取值之形狀、等長保序與對位正確、同批重複主鍵僅首筆為 `1`、`filter` 計數等於聚合模式之 `nInserted`、輸入無效回 `[]`、逐筆元素鍵集合恰為 `{n, nInserted, ok}`、`change` 事件之 `res` 即實際回傳值，以及 `autoGenPk` 為 `false` 與整批性錯誤時仍為整批 `reject` 而不降為逐筆。
+`save` 每回合以一次批次預讀與一次批次寫入處理全部未定案之筆：存在者送單一 `UPDATE ... WHERE 主鍵`、不存在且開啟 `autoInsert` 者送單一 `INSERT`，成敗由該語句決定而非由預讀值決定；更新未命中或插入撞鍵者留待下一回合重新預讀後改走另一條路徑，**上限為 3 回合**，用盡者該筆 `ok: 0`。
 
-`delAll` 帶條件時**先以與 `select` 相同之記憶體過濾取得命中數據之主鍵清單，再依主鍵清單分批 `DELETE ... WHERE 主鍵 IN (...)`**（每批 200 筆，以交易包覆令任一批失敗即整體回滾）。不逕將條件送 Jet，因 Access 不支援 `$in`、`$nin`、`$regex` 等運算子，那會出現「`select` 查得到而 `delAll` 刪不到」之不一致。`find` 未給或為空物件時改送單一 `DELETE FROM`（不需主鍵清單即可清空），兩路徑之 `n` 皆取自 Jet 回報之影響列數，故為實際刪除筆數。命中數據若有主鍵值無效者，因無從精確定位而以整批性錯誤 `reject`，不靜默少刪。
+**啟動次數：** 執行檔每次啟動約 0.3 秒，故各函數以批次往返。無衝突時，`insert` 單筆啟動 1 次、多筆 2 次（查詢與寫入各一），`insertBulk` 1 次，`save` 不論筆數至多 2 次。
 
-T8 無須宣告：**單一行程內併發與跨行程併發皆成立**，故依 T8 未於 README 宣告。原子性全由 Jet 引擎提供，本套件每次操作各自開啟連線且不保有行程內狀態，故兩種範圍於後端為同一情形；`opt.useStable` 為 `true`（預設）時另以佇列序列化同一行程內之呼叫，為 `false` 時亦成立。
+`insert` 之 `option.returnList` **已實作**。逐筆是否已寫入於處理時即記錄，與輸入等長、保序，開啟時僅改包裝為逐筆結果陣列而不摺成計數，零推導成本。同批重複主鍵者僅首筆 `nInserted` 為 `1`，與聚合模式之計數一致。回傳形式之切換為靜態，僅由該選項之取值決定。
 
-**惟達成上述保證須處理一項後端特性：** Jet 以 `.ldb` 鎖檔協調多連線存取，而本套件為 one-shot 故高頻開關連線，該鎖檔之競爭會間歇令連線開啟失敗（Jet 3734）。**未處理前已實機重現其後果**：跨行程 `save` 之逐筆結果出現 `ok: 0` 而使該行程之寫入靜默遺失（20 筆之 `value` 欄位全失），單一行程內 `useStable` 為 `false` 時亦間歇出現逐筆失敗。處理方式為：exe 於連線開啟失敗時**一律中止其後 cmds**（不受 `stopOnError` 影響——若續跑而其後 cmd 開啟成功並執行，該標記將不再代表「零語句已執行」，重試整批即會重複執行），並於「本次尚未執行任何指令」時回傳 `openFailed` 標記；`jet.mjs` 據以重試整批（線性退避，上限 8 次），且**僅限可重試之鎖競爭類錯誤碼**（3734 已實測、3050 鎖檔無法建立）——密碼錯誤（3031）、檔案不存在、格式不符（3343）等永久性開啟失敗不重試而直接回報。因 `openFailed` 保證尚未執行任何語句，重試不會重複套用寫入。重試耗盡者，`save` 與 `del` 亦以整批性錯誤 `reject` 而不降為逐筆 `ok: 0`（連線失敗影響全部數據，屬 T4 之整批性錯誤）。
+`delAll` 帶條件時**先以與 `select` 相同之過濾取得命中列之主鍵，再於單一交易內逐筆 `DELETE ... WHERE 主鍵 =`**，任一筆失敗即整體回滾。不逕將條件送 Jet，因 Access 不支援部分運算子，那會出現「`select` 查得到而 `delAll` 刪不到」之不一致；不以 `IN` 清單刪除，因已實測 Jet 對長字串之 `IN` 與 `=` 不等價，會使命中之列刪不到。`find` 未給或為空物件時改送單一 `DELETE FROM`。兩路徑之 `n` 皆為 Jet 回報之影響列數，故為實際刪除筆數。命中之列若主鍵無效，因無從精確定位而整批 `reject`，不靜默少刪。**限制**：命中依讀取當下之內容判定，讀取與刪除之間他方改過之列縱使不再符合條件仍會被刪除，他方新增之列則不刪除。
 
-實測依據（平台 Windows 11、Node v24.19.0、Jet 4.0 32-bit，測試檔 `test/unit-concurrency.test.mjs`）：2 個獨立行程對相同 20 個主鍵併發 `insert`，`nInserted` 總和為 20 且資料表僅 20 筆；2 個行程對同一批 20 個主鍵各寫入 1 個不同欄位，40 個欄位值全數保留；單一行程內 30 個並行 `insert`（`useStable` 兩種取值）之 `nInserted` 總和為 30 且資料表 30 筆；30 個並行 `insert` 於同一主鍵之 `nInserted` 總和為 1；20 個並行 `save` 於同一列（`useStable` 為 `false`）之逐筆結果全為 `ok: 1`。連續 20 輪無失敗（重試機制加入前約每 3 輪出現一次失敗）。
+T8 無須宣告：**單一行程內併發與跨行程併發皆成立**，故依 T8 未於 README 宣告。原子性全由 Jet 引擎提供，本套件每次啟動各自開啟連線，寫入之判定不倚賴行程內狀態，故兩種範圍於後端為同一情形；`opt.useStable` 為 `true`（預設）時另以佇列序列化同一行程內之呼叫，為 `false` 時亦成立。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七個函數與專屬函數 `createStorage` 皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次且依輸入順序，故逐筆 `error` 恆早於整批 `change`。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
+**達成上述保證須處理兩項後端特性：**
 
-建構時 `opt.url` 解析失敗一律 `throw`，理由同 w-orm-reladb。
+- **開啟失敗**：Jet 以 `.ldb` 鎖檔協調多連線存取，高頻開關連線會間歇令開啟失敗。執行檔於開啟失敗時一律中止其後語句，並於尚未執行任何語句時回傳 `openFailed` 標記；`jet.mjs` 據以重試整批，至多 8 次（間隔為 25 ms 乘以次序），重試不會重複套用寫入。只重試錯誤碼 3734、3050、3045、3031、3049、3356，其餘（檔案不存在 3024、格式不符 3343 等）直接回報。3031 亦為密碼錯誤之代碼而無從區辨，故密碼錯誤者約 3.4 秒後才回報。重試耗盡者，包括 `save` 與 `del` 在內皆整批 `reject`（連線失敗影響全部數據，屬 T4 之整批性錯誤）。
+- **他方鎖定**：他方以交易寫入期間，本方之寫入得錯誤碼 3218 而未生效。`insert`、`insertBulk`、`save`、`del`、`delAll` 等候後只重做未生效者，間隔由 0.1 秒倍增至 3 秒，自首次等候起累計至 `opt.queryTimeoutMs` 為止；仍未解除者，`insert`、`insertBulk`、`delAll` 整批 `reject`，`save`、`del` 為該筆 `ok: 0`。同批同主鍵者於重做時仍依輸入次序生效。
 
-本套件另有專屬函數 `createStorage`、`genModelsByTabs`、`init`，依 §7 不在本規格範圍內，且皆不與規格所定函數之概念對應。
+實測依據（平台 Windows 11、Jet 4.0 32-bit，測試檔 `test/unit-concurrency.test.mjs`）：2 個獨立行程對相同 20 個主鍵併發 `insert`，`nInserted` 總和為 20 且資料表僅 20 筆；2 個行程對同一批 20 個主鍵各寫入 1 個不同欄位，40 個欄位值全數保留；單一行程內 30 個並行 `insert`（`useStable` 兩種取值）之 `nInserted` 總和為 30 且資料表 30 筆；30 個並行 `insert` 於同一主鍵之 `nInserted` 總和為 1；20 個並行 `save` 於同一列（`useStable` 為 `false`）之逐筆結果全為 `ok: 1`。
 
-**修正一項會損毀使用者檔案之既有缺陷：** 原先各操作皆經 `w-orm-reladb` 之 `importModels`，其於**每一次**匯入時無條件以 `fs.writeFileSync` 重寫使用者之 model 原始檔（用意為將 `id` 補為主鍵），而本套件每次操作皆匯入一次，等同每次操作都重寫該檔。已實機重現：2 個行程併發操作時，一方正截斷檔案而另一方讀取，`models/users.js` 被截為 0 位元組，其後**所有行程**之操作全數失敗且該檔永久損毀。已改以本套件自有之 `src/importModels.mjs`，其（一）已具主鍵設定者原樣返回而完全不寫檔，（二）保留原檔之行尾字元，否則 Windows 之 CRLF 檔會因被正規化為 LF 而每次皆判定為有變更，（三）確需變更者改以「寫暫存檔後 rename」之原子寫入。修正後全部測試與併發實測後 model 檔皆維持未改動。
+**時限：** `opt.queryTimeoutMs`（預設 300000）為每次啟動執行檔之上限，一次操作得啟動多次而各自計時。逾時者結束執行檔並 `reject`（`query timeout`，`code` 為 `TIMEOUT`），寫入之結果不明，不自動重做；執行檔有回應而其結果檔讀不到或內容不完整者亦 `reject`，不回傳部分列，亦不視為查無資料。執行檔整批失敗而沒有逐筆結果者，`save`、`del` 亦整批 `reject`。
+
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為非空字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值；逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件。`error` 於七個函數與專屬函數 `createStorage` 皆發出，整批性錯誤於 `reject` 之前發出；逐筆事件於整批定案後依輸入順序發出，故恆早於整批 `change`，整批 `reject` 者不發出逐筆事件。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
+
+建構時 `opt.url` 解析失敗一律 `throw`，理由同 w-orm-reladb，訊息不回顯帳密。T13 之實作：`opt.useEncryption` 為 `true` 時，帳號與密碼各自解碼後組成資料庫密碼 `<帳號>:<密碼>`；無法解碼、網址內另有未編碼之 `@` 或 `://`，或該密碼含 `;`、首尾為空白、以引號起首或結尾、含控制字元（定位與換行字元除外）者於建構時 `throw`，因這類密碼經 Jet 之連線字串後會被截斷、改變，或使建出之檔案無法開啟。未加密者不使用帳密，不解碼亦不檢核其內容，惟網址仍須有 `<帳號>:<密碼>` 之形式。
+
+本套件另有專屬函數 `createStorage`、`genModelsByTabs`、`init` 與靜態函數 `WOrmMdb.ensureBins`，不在本規格範圍內，且皆不與規格所定函數之概念對應。`createStorage` 對已存在之檔案不重建而回 `existed`，`opt.storage` 指向非檔案者 `reject`。model 之匯入沿用 w-orm-reladb，只讀不寫使用者之 model 檔。
+
+寫入之日期須為本地年份 100 至 9999 之有效時間（Jet 之存放範圍），不合者 `insert`、`insertBulk`、`save` 皆整批 `reject` 且不寫入任何一筆。
 
 
-**`insertBulk`：已實作。** 全有全無以 **Jet 之交易（`OleDbTransaction`）包覆全部插入語句**達成：exe 於 `useTransaction` 為 `true` 時開啟交易並於任一 cmd 失敗時 `Rollback`，故 `reject` 之後資料庫狀態與呼叫前相同，**無須補償動作**。同批含重複主鍵者亦於交易內被偵測為衝突（同一連線內循序執行，其後同鍵者撞 3022）。未以 `insert` 之別名或轉呼叫實作——`insert` 為 `stopOnError: false` 且不開交易並攔截 3022 以跳過，`insertBulk` 為首錯即停且開交易而不攔截，兩者之送出方式與衝突政策各自獨立。
+**`insertBulk`：已實作。** 全有全無以 **Jet 之交易（`OleDbTransaction`）包覆全部插入語句**達成：任一語句失敗即回滾，故 `reject` 之後資料庫狀態與呼叫前相同，**無須補償動作**。同批含重複主鍵者亦於交易內被偵測為衝突（同一連線內循序執行，其後同鍵者撞 3022）。未以 `insert` 之別名或轉呼叫實作——`insert` 先排除已存在者並於撞鍵後重做，`insertBulk` 不查詢亦不排除，撞鍵即整批 `reject`，兩者之流程與衝突政策各自獨立。
 
 **交易包覆為必要而非優化**：本後端之批次本即被拆為多個 `INSERT` 語句循序送出（Access 不支援一次插入多組 `VALUES`），無交易時前段必然落盤。已實測 200 筆之批次於末筆撞主鍵時，包覆後筆數增量為 0，並以測試斷言。
 
-**效能略優於 `insert`**（平台同上，各 3 輪取平均）：
+**與 `insert` 之效能差異**：兩者皆於單一交易內逐句寫入，`insertBulk` 少一次主鍵查詢之啟動。提供本函數主要係為語義（全有全無）與跨套件之可替換性。
 
-| 筆數 | `insert` → `insertBulk` |
-|---|---|
-| 100 | 249 ms → 238 ms |
-| 1000 | 493 ms → 416 ms |
-| 5000 | 1648 ms → 1225 ms |
-
-兩者皆為單次 exe 往返，差距來自交易內之寫入得由 Jet 緩衝後一次提交，而 `insert` 之各語句為自動提交。差距不大，提供本函數主要係為語義（全有全無）與跨套件之可替換性。
-
-**條件（find）白名單（T11）：待套**（2026-10-17；須待 w-orm-reladb 新版發布，並將其 `package.json` 之 w-orm-reladb 範圍抬到新版）。`normFind` 改呼叫 `cvOrmFind`（`maxIn: 2000`、`maxList: 999`），刪 `snapFind`；`castPkFind` 只留 `$eq $ne $gt $gte $lt $lte $in $nin` 與等值；文件層 `$not`（保留功能）、主鍵欄之 `$not`／`$regex`／`Op`、頂層非物件與陣列視為 `{}`、`delAll({ id: undefined })` 與 `select({ id: 123n })` 之無命中，皆改為 `reject`。案例表之 `ids.mdb` 覆寫（N08、E25）與 `need`（H07、H28 對 mdb 應 `reject`）須套用；僅 Windows 執行。
+**條件（find）白名單（T11）：已套**。`select`、`delAll` 於匯入 model 與開啟資料庫之前以 `cvOrmFind`（`maxIn: 2000`、`maxList: 999`）檢核並只用其複本；整個條件內相異之主鍵值合計至多 2000 個，因每個皆須由 Jet 判定。條件只能引用 model 所宣告且 Jet 可對應型別之欄，引用 `TIME`、`ENUM`、`JSON`、`BLOB` 等欄者整批 `reject`。`DATE` 欄以牆上時間比較（Jet 不存時區）。`$ne`、`$nin` 遇 `NULL` 依 T11.4 之 SQL 三值。
 
 ### w-orm-lowdb
 
@@ -824,13 +914,15 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 
 已符合 T1–T10 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
 
+**2026-12-26 增訂之五項：皆符合**（晚於 1.0.114；Windows 11、Node 26 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用。
+
 T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用（改用前本套件僅發出 `change` 而未發 `error`，故該語義尚未致災，惟依規格補齊 `error` 事件後即會使未註冊監聽之呼叫端行為分歧）。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
 
 逐筆之 `error` 事件係於**整批寫檔成功之後**依輸入順序發出，而非於逐筆處理當下：本套件之逐筆結果須待整檔寫回成功方為定案，寫檔失敗者整批 `reject` 而不回傳逐筆結果，故此順序方符合 T10.1 第 4 項「須於結果定案之後發出」，且逐筆 `error` 仍恆早於整批 `change`。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值（UUIDv7 格式之 36 碼字串）；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。**不採 T6 之例外**：主鍵欄位固定為 `id`、無業務語義、型別固定為字串，例外之兩種情形皆不成立。
 
-`save` 之「內容相同」判定採合併後比對：以 `merge({}, 現值, 待寫入物件)` 深層合併後與現值比對，相同則不寫入。合併取深層而非淺層，係為與本後端之寫入行為一致——本套件實際寫入之內容即為該深層合併之結果，判定基準與寫入行為一致方能令 `nModified` 忠實反映是否真的寫入。
+`save` 之「內容相同」判定採合併後比對：以深層合併後之結果與現值比對，相同則不寫入；兩者先直接比對，不同者再以 JSON 存入後之內容比對。合併只在兩值皆為一般物件或皆為陣列時往內進行，其餘以新值取代（2026-12-26 增；`Buffer`、型別陣列、`Map` 等於 JSON 檔內即為一般物件，故現值為此類而新值為一般物件者仍往內合併）。合併取深層而非淺層，係為與本後端之寫入行為一致——本套件實際寫入之內容即為該深層合併之結果，判定基準與寫入行為一致方能令 `nModified` 忠實反映是否真的寫入。
 
 **T7 之原子性由行程內之序列化佇列達成，非條件寫入。** lowdb 之寫入為「整檔讀出、記憶體修改、整檔寫回」，其 API 無條件寫入、無比較並交換、無交易，亦無檔案鎖，故不適用 T7 所稱「條件寫入配合衝突偵測與重試」之形式；達成手段為套件自行序列化：同一資料庫檔案之全部呼叫（以 `path.resolve(opt.url)` 為鍵，含多個實例與不同 `db`／`cl` 者）一律排入同一條 Promise 鏈，依呼叫順序逐一執行，故 `insert` 之「檢查主鍵不存在與寫入」與 `save` 之「查找主鍵與更新或插入」不會與他者交錯。佇列無關閉選項，符合 T7「若須開啟特定設定才能達成，該設定必須預設開啟」。**此保證僅及於單一行程內**，跨行程之情形見下方 T8。
 
@@ -864,11 +956,13 @@ T8 已完成：README 已宣告兩範圍之適用情形。**單一行程內併�
 
 已符合 T1–T10 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
 
+**2026-12-26 增訂之五項：皆符合**（晚於 1.0.112；Windows 11、Node 26 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用。
+
 T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。改版前本套件僅發出 `change` 而完全未發 `error`。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值（UUIDv7 格式之 36 碼字串，其單調遞增之特性令主鍵接近順序遞增，於 LevelDB 之有序鍵空間下寫入局部性較佳）；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。**不採 T6 之例外**：主鍵欄位固定為 `id`、無業務語義、型別固定為字串，例外之兩種情形皆不成立。改版前係以 `genID()` 補值且無此設定。
 
-`save` 之「內容相同」判定採合併後比對：以 `merge({}, 現值, 待寫入物件)` 深層合併後與現值比對，相同則不寫入。合併取深層而非淺層，係為與本後端之寫入行為一致——本套件實際寫入之內容即為該深層合併之結果。
+`save` 之「內容相同」判定採合併後比對：以深層合併後之結果與現值比對，相同則不寫入；兩者先直接比對，不同者再以 JSON 存入後之內容比對。合併只在兩值皆為一般物件或皆為陣列時往內進行，其餘以新值取代（2026-12-26 增；`Buffer`、型別陣列、`Map` 等於 JSON 檔內即為一般物件，故現值為此類而新值為一般物件者仍往內合併）。合併取深層而非淺層，係為與本後端之寫入行為一致——本套件實際寫入之內容即為該深層合併之結果。
 
 **T7 之原子性由行程內之序列化佇列達成，非條件寫入。** level（abstract-level 3）之 API 無條件寫入、無比較並交換、無交易，其 `db.batch()` 雖為原子之 WriteBatch 但不具條件語義，故不適用 T7 所稱「條件寫入配合衝突偵測與重試」之形式；達成手段為套件自行序列化：同一實例之七函數（含 `select`）一律排入同一條 Promise 鏈依序執行，故 `insert` 之「檢查主鍵不存在與寫入」與 `save` 之「查找主鍵與更新或插入」不會與他者交錯。佇列無關閉選項，符合 T7「若須開啟特定設定才能達成，該設定必須預設開啟」。各函數之實作為：於臨界區內先以單次 `getMany` 取回全部相關主鍵之現值，逐筆判定後以單次 `batch` 寫入。
 

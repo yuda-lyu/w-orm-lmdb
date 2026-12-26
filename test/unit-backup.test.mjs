@@ -21,6 +21,12 @@ describe('backup', function() {
     let MSG_MOVE = 'can not backup, failed to move data.mdb into the target folder'
     let MSG_RM = 'can not backup, failed to remove the temp folder of the backup'
 
+    //isRefuseWinName, 安裝之wsemi是否已於寫入時拒絕Windows保留裝置名與結尾空白之名稱(1.9.128起)
+    let isRefuseWinName = (() => {
+        let v = JSON.parse(fs.readFileSync('./node_modules/wsemi/package.json', 'utf8')).version.split('.').map(Number)
+        return v[0] !== 1 ? v[0] > 1 : v[1] !== 9 ? v[1] > 9 : v[2] >= 128
+    })()
+
     let seq = 0
 
     //mkWo, 建立來源資料表之實例(每案獨立資料夾)
@@ -447,6 +453,29 @@ describe('backup', function() {
                 fs.writeFileSync(t, 'a file')
                 await assert.rejects(() => wo.backup(t), (err) => msgOf(err) === 'can not backup by target which is not a folder')
                 assert.strict.equal(fs.readFileSync(t, 'utf8'), 'a file')
+            }
+            finally {
+                await wo.close()
+            }
+        })
+
+        it('Windows上目標之任一段名稱為保留裝置名或以空白結尾者: reject(移入data.mdb時拒絕), 不留下本次建立之資料夾, error事件恰一次; 含副檔名者照常', async function() {
+            if (process.platform !== 'win32' || !isRefuseWinName) {
+                this.skip() //其他平台為一般名稱; 較舊之wsemi不拒絕
+            }
+            let wo = mkWo()
+            try {
+                await wo.insert([{ id: 'a', v: 1 }])
+                let evs = observe(wo)
+                let fd = tdir('odd')
+                fs.mkdirSync(fd)
+                for (let n of ['CON', 'NUL', 'y ', 'CON/sub']) {
+                    evs.length = 0
+                    await assert.rejects(() => wo.backup(`${fd}/${n}`), (err) => msgOf(err) === MSG_MOVE)
+                    assert.strict.deepEqual(fs.readdirSync(fd), [], n)
+                    assert.strict.deepEqual(evs, [{ t: 'error', mode: 'backup', data: null, err: MSG_MOVE }], n)
+                }
+                assert.strict.equal((await wo.backup(`${fd}/con.a`)).ok, 1)
             }
             finally {
                 await wo.close()

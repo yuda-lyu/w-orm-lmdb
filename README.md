@@ -101,6 +101,61 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
 
+### Breaking changes (破壞性變更: rows and fields that are not given)
+
+Applies to the release after 1.0.123, and is the same in every `w-orm-*` package. There is no transition period and no option for the old behavior. The current rules are under "Rows and fields that are not given" below.
+
+- **A field whose value is `undefined` is not given**
+    - Before: `insert`, `insertBulk` and `save` stored the key, and it read back as a key whose value is `undefined` (an `undefined` array element read back as `undefined`). For a stored row without that field, `save` wrote the key and returned `nModified: 1`.
+    - Now: the key is not stored, also inside nested objects, and an `undefined` array element is stored as `null`. `save` keeps the stored value and does not count the field as a change; with `merge: false` the field is removed.
+    - What to do: `row.field` is still `undefined`. Change code that looks for the key itself (`'field' in row`, `Object.keys(row)`) or for an `undefined` array element. Rows that already hold such a key keep it until `save` next changes the row.
+- **The same object several times in one call without an `id`, such as `insert([row, row])`, is that many rows**
+    - Before: `insert` wrote one row, `insertBulk` rejected (`can not insertBulk by existed id[...]`), and `save` stored one row.
+    - Now: every occurrence gets its own `id` and is written.
+    - What to do: remove the duplicates first if you want one row.
+- **A row that is also a field value of another row does not change that field**
+    - Before: the field value got an `id` as well.
+    - Now: the field value is stored as it was given.
+    - What to do: nothing, unless you read that `id`.
+- **`[{}]` is one row without a primary key**
+    - Before: it counted as no data: `{ n: 0, nInserted: 0, ok: 1 }` or `[]`.
+    - Now: `insert`, `insertBulk` and `save` write it with a generated `id` (with `autoGenPk: false` the call rejects), and `del` gives `ok: 0` for it. A `{}` that is not in an array is still no data.
+    - What to do: filter out empty rows first if you do not want them written.
+- **`save` checks `option` even when there is no data**
+    - Before: `save([], option)` resolved `[]` although `option`, `option.autoInsert` or `option.merge` throws when it is read.
+    - Now: the call rejects with the same message and `error` event as with data.
+    - What to do: nothing, unless you pass such an `option`.
+
+### Breaking changes (破壞性變更: binary values, and `save` with a different kind of value)
+
+Applies to the release after 1.0.123. There is no transition period and no option for the old behavior. The current rules are under "Binary values" and "`save` merges by default" below.
+
+- **A typed array or a `DataView` is stored as its bytes and reads back as a `Buffer`**
+    - Before: a typed array with elements larger than one byte, and a `DataView`, did not read back with the content that was given. A `BigInt64Array` or `BigUint64Array` was refused.
+    - Now: the `Buffer` that reads back holds the same bytes, in the same order. `Buffer` and `Uint8Array` are stored as before.
+    - What to do: save such rows again from their source, and build the typed array from the bytes when you read it (see "Binary values").
+- **`save` with a value of another kind than the stored one replaces it**
+    - Before: the two were mixed, or the stored value was kept. For example a stored array stayed as it was when the new value is an object, and a stored `Date`, `Buffer` or `Map` stayed as it was when the new value is an object. A `Buffer` or a typed array given for a stored `Buffer` was stored as an array of numbers that could still hold elements of the stored one.
+    - Now: the new value replaces the stored one. Two plain objects are still merged by key, and two arrays by index.
+    - What to do: nothing, unless you relied on the old result.
+- **`save` reports `nModified: 0` when a binary value has the same bytes as the stored one**
+    - Before: a row with an `ArrayBuffer`, or with a `Uint8Array` or `Buffer` inside an array, was written again each time and reported `nModified: 1`. The same applies to an object with a `toJSON` method, such as a `URL`.
+    - Now: nothing is written when the stored content is the same.
+    - What to do: nothing, unless you count `nModified`.
+
+### Breaking changes (破壞性變更: `AggregateError` messages and backup folder names)
+
+Applies to the release after 1.0.123, with `wsemi` 1.9.128. There is no transition period.
+
+- **An `AggregateError` with no message of its own gives the messages of its `errors`**
+    - Before: the message was `unknown error` in the `error` event, in the per-item `err`, and after the fixed prefix of a rejection.
+    - Now: it is the messages of all entries of `errors`, joined with `; `. It is still `unknown error` when no entry has a message.
+    - What to do: nothing, unless you compare the text.
+- **On Windows, `backup` refuses a target with a folder name that is a reserved device name (such as `CON` or `NUL`) or that ends with a space**
+    - Before: the backup was written, to a folder that most programs cannot open or delete.
+    - Now: the call rejects with `can not backup, failed to move data.mdb into the target folder`, and the folders that the call created are removed. Any part of the path counts. A name with an extension, such as `con.a`, is still accepted.
+    - What to do: choose another folder name.
+
 ### Breaking changes (破壞性變更: deleting rows, inherited fields and `autoInsert`)
 
 There is no transition period.
@@ -145,7 +200,7 @@ There is no transition period.
 There is no transition period. The names, parameters and return shapes of the API and the arguments of the `error` event are unchanged.
 
 - Changed: reading the message of a thrown value no longer fails. A value thrown with no prototype (`Object.create(null)`), with a `message` that is not a string or whose getter throws, or a revoked `Proxy`, used to make `select`, `selectByPk` and `delAll` emit no `error` event at all (only `error handler threw` was logged), and made `save`, `del`, `insert` and `insertBulk` reject with a `TypeError` in place of the original error. Now the `error` event is emitted exactly once and the original error is kept. The exception is a value that can not be checked for credentials at all (a revoked `Proxy`): at the three whole-batch read sites (`select`, `selectByPk`, `delAll`) it is replaced, as for any such value, by an `Error` whose message is `***`, and that `Error` is what the call rejects with and what the `error` event reports.
-- Changed: when the thrown value is an object that is not an `Error`, the message of the `error` event, the per-item `err` of `save` and `del`, and the text after `can not <insert|insertBulk|save> by data[k], ` is now the object's JSON or ISO text instead of the `String()` result: a plain object `{ a: 1 }` gives `{"a":1}` (was `[object Object]`), an array `[1, 2]` gives `[1,2]` (was `1,2`), a `Date` gives its ISO string (was the local-time string), and an empty array gives `[]` (was an empty string). When no message can be determined at all, the message is the fixed text `unknown error`, so the per-item `err` is never an empty string. This now covers every thrown value that carries no message: an empty string, `null`, `undefined`, `new Error('')`, an `AggregateError` without a message, an object whose `message` is the empty string, and a revoked `Proxy` (when none of them has a usable `cause`, see the next sentence). Before, `new Error('')`, `null` and `undefined` gave `Error`, `null` and `undefined`, an `AggregateError` without a message gave `AggregateError`, and `{ message: '' }` gave `[object Object]`. An `Error`, or any other object, whose own message is the empty string (or that has no `message`) and that has a `cause` reports the message of the `cause` (it was `Error` for an `Error`, `[object Object]` for a plain object); when the `cause` has no message either, it is `unknown error`. Other messages of `Error` objects (also with a `cause`), non-empty strings and numbers are unchanged. The fixed text `unknown error` is this package's own wording and is never run through the credential masking, so the message of a failed item can not be turned into a different text by a secret that happens to read `error` or `unknown`.
+- Changed: when the thrown value is an object that is not an `Error`, the message of the `error` event, the per-item `err` of `save` and `del`, and the text after `can not <insert|insertBulk|save> by data[k], ` is now the object's JSON or ISO text instead of the `String()` result: a plain object `{ a: 1 }` gives `{"a":1}` (was `[object Object]`), an array `[1, 2]` gives `[1,2]` (was `1,2`), a `Date` gives its ISO string (was the local-time string), and an empty array gives `[]` (was an empty string). When no message can be determined at all, the message is the fixed text `unknown error`, so the per-item `err` is never an empty string. This now covers every thrown value that carries no message: an empty string, `null`, `undefined`, `new Error('')`, an `AggregateError` with no message of its own or in its `errors`, an object whose `message` is the empty string, and a revoked `Proxy` (when none of them has a usable `cause`, see the next sentence). Before, `new Error('')`, `null` and `undefined` gave `Error`, `null` and `undefined`, an `AggregateError` without a message gave `AggregateError`, and `{ message: '' }` gave `[object Object]`. An `Error`, or any other object, whose own message is the empty string (or that has no `message`) and that has a `cause` reports the message of the `cause` (it was `Error` for an `Error`, `[object Object]` for a plain object); when the `cause` has no message either, it is `unknown error`. Other messages of `Error` objects (also with a `cause`), non-empty strings and numbers are unchanged. The fixed text `unknown error` is this package's own wording and is never run through the credential masking, so the message of a failed item can not be turned into a different text by a secret that happens to read `error` or `unknown`.
 - Changed: `backup` rejects with `can not backup, failed to move data.mdb into the target folder` when `data.mdb` cannot be moved into the target, and with `can not backup, failed to remove the temp folder of the backup` when the temporary sub-folder cannot be removed, instead of the operating system's message. A `data.mdb` that someone else created in the target after the last emptiness check and before the move used to be overwritten silently (Windows) and the backup succeeded; now the call rejects and the file is left untouched (the move is checked for an existing target first and then done as a rename, so a file created in the very short gap between those two steps can still be replaced by the operating system). A temporary sub-folder that someone replaced by a regular file used to be deleted silently; now the call rejects (the cleanup after the failure still removes whatever sits at the temporary path of this call, and keeps the `data.mdb` already moved into the target).
 
 ### Strings must be well-formed (字串良構)
@@ -185,13 +240,13 @@ Known limitations: a `String` wrapper object (`new String('...')`) is checked as
 
 ### `save` merges by default; `save(data, { merge: false })` overwrites the whole record
 
-By default `save` deep-merges each row into the existing record with the same `id`: fields that the row does not give are kept, array fields are merged element by element, and there is no way to remove a field. To replace a record as a whole, pass `merge: false`:
+By default `save` deep-merges each row into the existing record with the same `id`: fields that the row does not give (a field whose value is `undefined` counts as not given) are kept, nested plain objects are merged by key, array fields are merged element by element, and there is no way to remove a field. Any other pair of values is not merged: the new value replaces the stored one, for example an object given for a stored array, or a `Date`, `Buffer` or `Map` given for any stored value. To replace a record as a whole, pass `merge: false`:
 
 ```alias
 await wo.save({ id: 'u1', name: 'peter' }, { merge: false })
 ```
 
-- The record that ends up stored is exactly the row you passed, as encoded by LMDB (the fidelity is the same as for `insert` and the default `save`: for example a `Set` reads back as an array, and the own keys `__proto__` and `__proto_` collapse into one). Keys of the old record that the row does not have are gone, array fields are replaced as a whole, and nested objects are not merged.
+- The record that ends up stored is exactly the row you passed, without the fields whose value is `undefined`, as encoded by LMDB (the fidelity is the same as for `insert` and the default `save`: for example a `Set` reads back as an array, and the own keys `__proto__` and `__proto_` collapse into one). Keys of the old record that the row does not have are gone, array fields are replaced as a whole, and nested objects are not merged.
 - The overwrite is a single `put` inside the same LMDB write transaction that `save` already uses; there is no delete step. There is therefore no window in which the record is missing, a concurrent reader sees either the old or the new whole record, and if the write fails (for example the value cannot be serialized) the transaction is aborted and the old record is still there. Do not emulate this with `del` followed by `insert`: that is two writes, and a failure or a concurrent `insert` in between loses or replaces data.
 - `merge` takes effect only when it is exactly `false`. Omitted, `true` or any other value keeps the default deep merge, because an overwrite discards data.
 - `autoInsert` works the same way: when the id does not exist, `autoInsert: true` (default) inserts the row, `autoInsert: false` writes nothing and the result is `{ n: 0, nInserted: 0, nModified: 0, ok: 1 }`. Like `merge`, it takes effect only when it is exactly `false`; any other value means the default `true`. `autoInsert` has no effect on a record that already exists.
@@ -277,6 +332,55 @@ Anything else the caller gave is **given**, and is accepted only if it is a well
 The primary key counts only if it is an **own, enumerable property** of the row. An `id` that is **inherited** (on the prototype chain, for example `Object.create({ id: 'a9' })`, or a getter or data property on the prototype of a class instance; whatever the inherited value is: string, number or object) or an own **non-enumerable** property is treated as **not given**: with `autoGenPk: true` the row gets a generated key (an own, enumerable property, shadowing the inherited one), with `autoGenPk: false` the whole call rejects as above (`can not <insert|insertBulk|save> by data[<k>] without valid id when autoGenPk is false`). The inherited value is never used as the key: the row is not skipped, it does not collide with, overwrite or delete a stored row that has the same value, and no row without an `id` field is written. `del` treats such a row as having given no `id`: that row gets `ok: 0` with `invalid id: not a string at [data[<k>].id]` and nothing is deleted (an inherited empty string or non-string keeps its own message). The package decides after it has read the value the way it always did (an unset value is decided at once), and only a given value is checked for being an own enumerable property, without calling its getter, so a valid input is not read an extra time. `selectByPk` takes a plain `pk`, not a row, and is not affected. Inherited enumerable fields that are not the primary key are not stored either.
 
 Pass plain objects as rows. A row with its own `id` whose prototype also has an `id` that is read-only or has only a getter is refused with `invalid data: must be a readable value`; if the prototype has a setter for `id`, the row counts as having given no `id`.
+
+### Rows and fields that are not given (輸入之列與未給之欄)
+
+These rules apply to `insert`, `insertBulk`, `save` and `del`, and are the same in every `w-orm-*` package:
+
+| Input | Result |
+|---|---|
+| The same object several times in one call without an `id`, such as `insert([row, row])` | One row for each occurrence, each with its own generated `id`. Your object is not changed. With an `id` they are rows with the same `id`: `insert` skips the later ones, `insertBulk` rejects the whole call, `save` applies them in order |
+| A field whose value is `undefined` | Not given. A new row is stored without the key. For an existing row `save` keeps the stored value and does not count the field as a change; with `merge: false` the field is removed, like any other field that the row does not have. Give `null` to clear a field |
+| A key inside a nested object whose value is `undefined` | The same, at any depth. `save` merges deeply, so the stored nested key keeps its value |
+| `undefined`, or a hole, in an array | The position is kept and stored as `null`. When `save` merges into a stored array, an element that already exists at that index is kept |
+| `[{}]`: the only element is an object without enumerable fields | One row without a primary key. `insert`, `insertBulk` and `save` write it with a generated `id` (with `autoGenPk: false` the whole call rejects); `del` gives `ok: 0` for it |
+| No data: `[]`, `{}`, `[null]`, `['']`, `[NaN]`, `[[]]`, and anything that is neither an object nor an array | Nothing is written and no event is emitted. `insert` and `insertBulk` resolve `{ n: 0, nInserted: 0, ok: 1 }` (`insert` with `returnList: true` resolves `[]`), `save` and `del` resolve `[]`. An `option` of `insert` or `save` that throws when it is read still rejects the call |
+| Rows with the same `id` in one call of `save` | Applied in the order given, so the last one wins. A field that a later row does not give keeps what the earlier row wrote |
+
+An entry of a `Map` whose value is `undefined` is not stored either, and an `undefined` value of a `Set` is stored as `null`. The `data` of the `change` event is a copy of the input, so a key whose value is `undefined` is still there. An object of a class with a `toJSON` method is stored as what that method returns; an `undefined` inside that result is not removed. A field whose value is a function is stored as a key whose value is `undefined`.
+
+### Binary values (二進位值)
+
+`insert`, `insertBulk` and `save` (with or without `merge: false`) store a binary value as its bytes, at any depth (nested objects, arrays, `Map`, `Set`):
+
+| Value | Reads back as | Same bytes | `nModified` when the same value is saved again |
+|---|---|---|---|
+| `Buffer`, `Uint8Array` | `Buffer` | yes | `0` |
+| `Uint8ClampedArray`, `Int8Array`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float16Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`, `DataView` | `Buffer` | yes | `0` |
+| `ArrayBuffer` | `Buffer` | yes | `0` |
+| `SharedArrayBuffer`, `Blob` | `{}` | no, the content is not stored | `1` |
+
+A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too; pass `new Uint8Array(sab)` to store a `SharedArrayBuffer`. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
+
+```alias
+let row = await wo.selectByPk('id1')
+let values = new Float64Array(new Uint8Array(row.values).buffer)
+```
+
+These other values do not read back as they were given:
+
+| Value | Reads back as |
+|---|---|
+| `Set` | an array of its values |
+| `RegExp` | `[source, flags]` |
+| `Error` | `[name, message, cause]` |
+| `-0` | `0` |
+| an instance of a class | a plain object of its own fields, or what its `toJSON` returns (a `URL` is stored as a string) |
+| `new Boolean(...)`, `new Number(...)` | `{}` |
+| `new String('ab')` | `{ 0: 'a', 1: 'b' }` |
+| a function | `undefined` |
+
+A `BigInt` outside 64 bits and a `Symbol` are refused.
 
 ### Input that throws when it is read (讀取即拋錯之輸入)
 

@@ -266,11 +266,13 @@ describe('save-merge', function() {
                         race(wo.save(_.cloneDeep(row), { merge: false })),
                         race(wo.save(new Row({ id: 'h1', a: 1 }))),
                         race(wo.save(new Row(_.cloneDeep(row)), { merge: false })),
+                        race(wo.save({ id: 'h1', a: 1, x: undefined })), //R-UNDEF-01
+                        race(wo.save({ ..._.cloneDeep(row), x: undefined }, { merge: false })),
                     ])
                     let diffBefore = diff
                     release()
                     await pmDiff
-                    assert.strict.deepStrictEqual(same, _.times(4, () => [r(1, 0, 0)]))
+                    assert.strict.deepStrictEqual(same, _.times(6, () => [r(1, 0, 0)]))
                     assert.strict.equal(diffBefore, null, 'save with different content should wait for the write lock')
                     assert.strict.deepStrictEqual(diff, [r(1, 0, 1)])
                 })

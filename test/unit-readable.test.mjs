@@ -1008,9 +1008,10 @@ describe('readable', function() {
             for (let n of names) {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
-            //呼叫端給的值(12個站點、16次呼叫): isestr 4(opt.url、db、cl、selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、iseobj與isearr各4(data四入口)、isobj 1(procPk之元素)
+            //呼叫端給的值(12個站點、12次呼叫): isestr 4(opt.url、db、cl、selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口, 內含iseobj與isearr)、isobj 1(procPk之元素)
             //內部值(13次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 1(mkMatch之資料庫列)、isarr 6(快取、結果、複製後之data 4處)
-            assert.deepStrictEqual(got, { isestr: 6, isbol: 3, iseobj: 8, isearr: 4, isobj: 2, isarr: 6 })
+            assert.deepStrictEqual(got, { isestr: 6, isbol: 3, iseobj: 4, isearr: 0, isobj: 2, isarr: 6 })
+            assert.strictEqual(count(/\bhasRows\(/g), 4)
         })
 
         it('chkReadable is imported from wsemi and called only at the classified sites (R1: after the judge function returned false)', function() {
@@ -1023,8 +1024,8 @@ describe('readable', function() {
             //建構: 五個成員皆於判斷函數回false之分支內呼叫chkOptReadable
             let ctor = [...text.matchAll(/if \(!(isestr|isbol)\((\w+)\)\) \{\s*chkOptReadable\('(\w+)', (\w+)\)/g)].map((m) => `${m[1]}:${m[2]}:${m[3]}:${m[4]}`)
             assert.deepStrictEqual(ctor, ['isestr:url:url:url', 'isestr:db:db:db', 'isestr:cl:cl:cl', 'isbol:useCache:useCache:useCache', 'isbol:autoGenPk:autoGenPk:autoGenPk'])
-            //data: 四個入口皆於iseobj與isearr皆回false之分支內呼叫isUnreadableData, 且各以固定之mode拒絕
-            let modes = [...text.matchAll(/if \(!iseobj\(data\) && !isearr\(data\)\) \{\s*if \(isUnreadableData\(data\)\) \{\s*return procUnreadableData\('(\w+)'\)/g)].map((m) => m[1])
+            //data: 四個入口皆於hasRows回false之後呼叫isUnreadableData, 且各以固定之mode拒絕; save另記下有無數據, 於選項檢核之後才回傳(R-EMPTYOPT-01)
+            let modes = [...text.matchAll(/(?:if \(!hasRows\(data\)\) \{\s*if \(|let bRows = hasRows\(data\)\s*if \(!bRows && )isUnreadableData\(data\)\) \{\s*return procUnreadableData\('(\w+)'\)/g)].map((m) => m[1])
             assert.deepStrictEqual(modes, ['insert', 'insertBulk', 'save', 'del'])
             //option: getOptBol於isbol回false之後呼叫chkReadable; procPk之元素、selectByPk之pk亦於判斷函數回false之分支內
             assert.ok(/if \(isbol\(v\)\) \{\s*return v\s*\}\s*if \(chkReadable\(v\) !== ''\)/.test(text))
@@ -1034,7 +1035,8 @@ describe('readable', function() {
 
         //A3與A4: 呼叫端資料之深複製只經cloneIn(四入口各一處, 於主try之前), 已關閉之入口階段拒絕不把不可讀之資料容器交給訂閱函數
         it('data copy goes through cloneIn only (A3) and procClosed hides an unreadable data container (A4)', function() {
-            assert.strictEqual(count(/\bcloneDeep\(data\)/g), 1) //cloneIn內
+            assert.strictEqual(count(/\bcloneDeep\(data\)/g), 0)
+            assert.strictEqual(count(/\bcloneRows\(data\)/g), 1) //cloneIn內
             let modes = [...text.matchAll(/let dc = cloneIn\('(\w+)', data\)/g)].map((m) => m[1])
             assert.deepStrictEqual(modes, ['insert', 'insertBulk', 'save', 'del'])
             assert.ok(/emitError\(mode, isUnreadableData\(data\) \? null : data, msg\)/.test(text))
