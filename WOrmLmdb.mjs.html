@@ -103,6 +103,7 @@ import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
  * 註: 逐筆失敗時整批仍resolve，故收到本事件不表示該次呼叫失敗；正常結果(如查無數據、主鍵未命中、全數已存在)不發出本事件。
  *
  * 讀取(select、selectByPk，以及save、del、delAll內之讀取)可見本次呼叫前已提交之資料，含同一程序之其他實例與其他程序之提交；惟select於useCache開啟且快取命中時回傳快取。
+ * select與delAll之條件於最上層(或最上層$and之任一項)以字串限定id者(等值、$eq、$in)，只讀取該些主鍵之列；其餘條件讀取整表，耗時隨列數與列之大小增加，期間佔用主執行緒，詳見select。
  *
  * 主鍵(id)經LMDB鍵編碼後不可超過1978位元組(UTF-8；首字元碼小於28者另計1位元組跳脫)：insert與insertBulk遇之整批reject而不寫入任何一筆，save該筆ok為0；
  * 讀取側(selectByPk、del與save內之讀取)對超過者一律視為未命中。
@@ -340,6 +341,41 @@ function WOrmLmdb(opt = {}) {
         return ltdt
     }
 
+    //getFindPks, 由檢核後複本取得條件所限定之主鍵清單(R-PKFIND-01), 供只取該些主鍵之列而不讀整表; 條件不能由主鍵限定者回傳null
+    //最上層或最上層$and之任一項, 對id為字串等值、$eq字串、或$in全為字串者即可: 與其餘條件皆為AND, 命中之列必在清單內;
+    //清單只用於限定讀取範圍, 取得之列仍須以原條件判定(mkMatch)
+    //含U+FFFD者不可用: 舊版以含孤立代理字元之主鍵寫入之列, 其id讀回時該字元已成為U+FFFD而與鍵不同, 須讀整表方能以id找到
+    let getFindPks = (fc) => {
+        let lists = [fc, ...(fc.$and ?? [])].flatMap(({ id }) => {
+            return id !== null &amp;&amp; typeof id === 'object' ? [[id.$eq], id.$in ?? [undefined]] : [[id]]
+        })
+        return lists.find((ks) => ks.every((k) => typeof k === 'string' &amp;&amp; !k.includes('\uFFFD'))) ?? null
+    }
+
+    //readByPks, 只讀取給定主鍵之列而不經快取, 回傳{key,value}陣列, 次序同readAll(鍵編碼後之位元組序, 非字串序), 重複之主鍵只取一次
+    //相異之主鍵可編碼為同一鍵(長64以上且含U+0001至U+0004者與較短者, R-PKFIND-01已知限制②), 庫內只有一列, 故重複與否以編碼後之位元組為準
+    //各列須於同一次同步執行內取完而不可await, 令其出自同一個讀交易之快照
+    let readByPks = (mode, pks) => {
+
+        //prepareRead, 須與其後之讀取同步執行
+        prepareRead(mode)
+
+        //ks, 鍵超過lmdb之鍵長上限者必不存在(同getValue)
+        let ks = map([...new Set(pks)].filter(keyFits), (key) => ({ key, bytes: keyValueToBuffer(key) }))
+        ks.sort((a, b) => Buffer.compare(a.bytes, b.bytes))
+        ks = ks.filter(({ bytes }, i) => i === 0 || !bytes.equals(ks[i - 1].bytes))
+
+        let ltkv = []
+        for (let { key } of ks) {
+            let value = client.get(key)
+            if (value !== undefined) {
+                ltkv.push({ key, value })
+            }
+        }
+
+        return ltkv
+    }
+
     //hasProtoName, 檢核後複本之欄名是否同於Object.prototype之成員(constructor、toString、valueOf、hasOwnProperty等):
     //此類欄名屬白名單內之合法欄名, 但mingo以屬性存取取值, 數據無此自有欄位時會取到繼承之成員(函數)而非缺欄,
     //使{constructor:null}無命中、{constructor:{$ne:null}}命中全部(delAll因而刪光); 欄名只會出現於複本之鍵(含$and/$or內之子條件)
@@ -369,12 +405,18 @@ function WOrmLmdb(opt = {}) {
         return (v) => q.test(isobj(v) ? Object.assign(Object.create(null), v) : v)
     }
 
-    //getData, 供select使用, 依useCache使用快取, mode為呼叫之操作別
-    let getData = async(mode) => {
+    //getData, 供select使用, 依useCache使用快取, mode為呼叫之操作別, fc為檢核後之條件: 可由主鍵限定者只回傳該些主鍵之列, 仍須由呼叫端以fc判定
+    let getData = async(mode, fc) => {
 
         //check
         if (useCache &amp;&amp; isarr(_cache)) {
             return cloneDeep(_cache) //與外部使用數據脫勾
+        }
+
+        //pks, 快取須為全表數據, 故開啟useCache者不以主鍵取列
+        let pks = useCache ? null : getFindPks(fc)
+        if (pks !== null) {
+            return map(readByPks(mode, pks), 'value')
         }
 
         //ltdt
@@ -763,6 +805,12 @@ function WOrmLmdb(opt = {}) {
      *
      * 條件find僅支援系列白名單(規則同delAll之第1-3點，見delAll)，與delAll共用同一檢核，select(find)命中之數據即delAll(find)刪除之數據
      *
+     * 讀取範圍: 條件之最上層或最上層$and之任一項，對id為字串等值({id:'a'})、$eq字串或$in全為字串({id:{$in:['a','b']}})者，只讀取該些主鍵之列再判定其餘條件，耗時不隨整表列數增加；
+     * 其餘條件(未限定id、id只在$or內、$ne、$gt等)與id含U+FFFD者，以及useCache為true而尚無快取時，讀取整表。
+     * 回傳之列與次序不因讀取範圍而異(次序為主鍵經LMDB鍵編碼後之位元組序，非$in之給定次序；$in內重複之主鍵只回傳一列)，惟有兩點:
+     * 1. 只讀取給定主鍵之列者，他列無法解碼時不受影響；讀取整表者整批reject。
+     * 2. 只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或insert、insertBulk之列為toJSON回傳另一id之物件)不能以其列內id查得，須以其他欄位為條件。
+     *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入查詢條件物件(系列白名單，規則同delAll之第1-3點); 未給、undefined或{}回傳全部數據; 非條件物件或白名單外運算子整批reject
      * @returns {Promise} 回傳Promise，resolve回傳數據，reject回傳錯誤訊息
@@ -791,7 +839,7 @@ function WOrmLmdb(opt = {}) {
         try {
 
             //ltdt
-            let ltdt = await getData('select')
+            let ltdt = await getData('select', fc)
             // console.log('select ltdt',ltdt)
 
             //filter, 複本無自有鍵(未給、undefined、{})為全部
@@ -1685,6 +1733,7 @@ function WOrmLmdb(opt = {}) {
      * 判定與刪除於同一個寫交易內完成，全有全無：整批reject者(如刪除開始前被close、刪除中某筆無法讀取)一筆都不刪；刪除已開始後才close者，close等其完成而照常回傳。
      * 是否命中以刪除當下為準：呼叫後他人已改為不符條件或已先刪除者，不刪亦不計入nDeleted；呼叫後他人才新增或才改為符合條件者，不保證刪除，須連同刪除者請於他人寫入完成後再呼叫一次。
      * 上述保證只及於同一程序內之寫入，多個程序同時寫入者不保證(見README)。刪除依資料庫之實際鍵。
+     * 讀取範圍同select(見select): 條件以字串限定id者只讀取該些主鍵之列，他列無法解碼時仍可刪除；鍵與列內id不同之列不能以其列內id刪除，須以其他欄位為條件。
      *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入刪除條件物件，不給予find則代表刪除全部數據
@@ -1717,7 +1766,9 @@ function WOrmLmdb(opt = {}) {
 
             //ltkv, 一律直讀資料庫而不經快取, 刪除對象不可依可能過期之快取決定
             //刪除依資料庫之實際鍵而非數據之id欄位: 數據不帶有效id者(如他方寫入)以id刪除會拋錯, 致整表無從刪除
-            let ltkv = readAll('delAll', true)
+            //條件可由主鍵限定者只讀該些主鍵之列, 與select相同
+            let pks = getFindPks(fc)
+            let ltkv = pks !== null ? readByPks('delAll', pks) : readAll('delAll', true)
 
             //match, 有條件者之命中判定, 複本無自有鍵(未給、undefined、{})為全部而無須判定, 為null
             let match = Reflect.ownKeys(fc).length > 0 ? mkMatch(fc) : null
@@ -2023,7 +2074,7 @@ export default WOrmLmdb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 01:35:35 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 11:13:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
