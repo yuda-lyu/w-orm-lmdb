@@ -11,7 +11,7 @@
 ## R-READ-01 寫交易外之讀取須見呼叫前已由他方提交之資料
 
 - 狀態: 已套(2026-10-12).
-- 單一擁有者: `prepareRead`(`:364`)、`readAll`(`:258`)、`getValue`(`:641`).各操作不得於寫交易外自行呼叫 lmdb 讀取 API.
+- 單一擁有者: `prepareRead`、`readAll`、`readByPks`(2026-12-27 起,R-PKFIND-01)、`getValue`.各操作不得於寫交易外自行呼叫 lmdb 讀取 API.
 - 規則:
   1. 寫交易外之讀取,讀取前經 `prepareRead` 呼叫 `client.resetReadTxn()`,且檢查與讀取之間不可 await.
   2. 他方 = 本實例以外之寫入者: 其他程序,以及同一程序之其他實例(同路徑另一次 open).lmdb-js 之讀交易屬於每次 `open()` 所得之實例(`node_modules/lmdb/open.js:191`、`:235`、`:534`),寫入只重設寫入者自身之讀交易(`write.js:579-582`).
@@ -19,13 +19,14 @@
   4. 寫交易內之讀取(insert 之 ifNoExists、insertBulk 之 childTransaction、save 之 transaction、delAll 之 childTransaction)不重設.
 - 依據: `read.js:1056-1058`(延至 timers 階段重設)、`README.md:409-411`(lmdb-js 文件)、`env.cpp:233`(重設後必 renew)、`txn.cpp:56-64`(使用中且有新提交即另開)、`env.cpp:297` 與 `lmdb.h:968-975`(reader slot 預設 126、跨程序共用);ECMA-262 for-of 於 next() 拋錯時不呼叫 return().
 - 盤點指令: Grep `src/` 搜 `client\.(get|getRange|getMany|getAsync|getEntry|getValues|getKeys|getCount|doesExist)\(`,逐一判定是否位於交易回調內或經 prepareRead.
-- 站點全集與判準(2026-10-12 盤點;行號與 delAll 兩站 2026-12-24 依盤點指令重取,共 6 處):
-  - `readAll` 之 `client.getRange()`(`:280`): 已套(規則 1、3).
-  - `getValue` 之 `client.get()`(`:686`;呼叫處 selectByPk `:797`、save `:1206`、del `:1489`): 已套.
-  - insertBulk 交易內 `client.doesExist`(`:1041`)、save 交易內 `client.get`(`:1239`)、delAll 交易內 `client.doesExist`(`:1667`)與 `client.get`(`:1671`): 刻意不套(寫交易內).
+- 站點全集與判準(2026-10-12 盤點;2026-12-27 依盤點指令重取,共 7 處):
+  - `readAll` 之 `client.getRange()`(`:279`): 已套(規則 1、3).
+  - `readByPks` 之 `client.get()`(`:321`;呼叫處 `getData` `:370`、delAll `:1722`): 已套(規則 1;全部主鍵於同一次同步執行內取完,R-PKFIND-01 規則 4).
+  - `getValue` 之 `client.get()`(`:751`;呼叫處 selectByPk `:868`、save `:1288`、del `:1568`): 已套.
+  - insertBulk 交易內 `client.doesExist`(`:1112`)、save 交易內 `client.get`(`:1321`)、delAll 交易內 `client.doesExist`(`:1749`)與 `client.get`(`:1753`): 刻意不套(寫交易內).
 - 軸: 操作 × 他方先行異動(新增/更新/刪除/改入改出條件)× 他方種類(他程序/同程序他實例)× 併發 × 數據可否解碼 × useCache.
 - 已知限制: select 於 useCache 快取命中時回傳快取(只反映本實例之寫入);原列「del、delAll 之先讀後寫非原子,多程序同時寫入時可能多報或誤刪」者,實則於單一程序內併發時亦發生(2026-12-24 實測: 併發 save 改為不符條件之列 20/20 被刪、兩個 del 刪同一筆 30/30 皆回報已刪),已於 2026-12-24 修正(R-DELALL-01 規則 3~5、R-WRITE-01 規則 6),多程序同時寫入仍不保證(README 已排除);讀前重設使 lmdb-js 每次讀取排一個計時器(實測不劣於修正前).
-- 測試: `test/unit-crossprocess.test.mjs`(27 格×2,子程序提交後寫標記檔、父程序同步等待,修正前確定紅)、`test/unit-multiinstance.test.mjs`(同程序裸 lmdb putSync 確定性 5 格×2、兩實例 save×20、useCache 之 delAll)、`test/unit-concurrency.test.mjs`(併發 1000+1000,slot ≤2,突發期間他程序提交 ≥100,結果正確;定位為防「只加重設而未改同步迭代」之守門)、`test/unit-readerror.test.mjs` 之 readerror reader slot(壞數據＋他程序持續提交＋select×150,無 READERS_FULL、slot ≤2).
+- 測試: `test/unit-crossprocess.test.mjs`(32 格×2,子程序提交後寫標記檔、父程序同步等待,1～27 修正前確定紅;28～32 為 2026-12-27 增之以主鍵限定條件者)、`test/unit-multiinstance.test.mjs`(同程序裸 lmdb putSync 確定性 5 格×2、兩實例 save×20、useCache 之 delAll)、`test/unit-concurrency.test.mjs`(併發 1000+1000,slot ≤2,突發期間他程序提交 ≥100,結果正確;定位為防「只加重設而未改同步迭代」之守門)、`test/unit-readerror.test.mjs` 之 readerror reader slot(壞數據＋他程序持續提交＋select×150,無 READERS_FULL、slot ≤2).
 - 變更紀錄:
   - 2026-10-12: 讀前重設、同步迭代、finally 歸還 cursor、移除 waitOpen.修正前實測: 跨程序 14/25 格 77~96%、同程序兩實例 save 遺失 64~97%、壞數據反覆 select 約 126 次後全環境 MDB_READERS_FULL.
 
@@ -53,10 +54,43 @@
   3. 判定位於 `prepareRead` 之後: 已關閉之判斷須先於鍵長判斷,否則已關閉之實例對超長鍵回未命中而與查無同形(R-CLOSE-01).
   4. 不屬規格之「主鍵值無效(未給、型別不符)」: 鍵型別正確,僅超過本後端之上限;規格共通條文不改(他後端上限不同),只載於規格之 w-orm-lmdb 段.
 - 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `client\.(get|doesExist|getRange)\(|getValue\(|keyFits\(`,逐一判定是否經 keyFits.
-- 站點全集與判準: `getValue` 已套;save 交易內之 `client.get` 已套;insertBulk 交易內之 `client.doesExist` 刻意不套(其前 procWritable 已整批擋下超長鍵);`readAll` 之 `getRange` 不適用(無鍵).
+- 站點全集與判準: `getValue` 已套;`readByPks` 已套(2026-12-27,超長鍵不讀取而視為無該列);save 交易內之 `client.get` 已套;insertBulk 交易內之 `client.doesExist` 刻意不套(其前 procWritable 已整批擋下超長鍵);`readAll` 之 `getRange` 不適用(無鍵).
 - 已知限制(主控裁示 D9): 值非物件之紀錄(他方寫入,或修正前經陣列等元素寫入)於 insert、insertBulk 以鍵層判定為存在,於 save、del、selectByPk 以 `iseobj(值)` 判定為不存在(規格要求命中認定一致);本次不統一.
 - 測試: `test/unit-writeerror.test.mjs` 之鍵超長讀取案(1979、4092、4093、70000 位元組 × selectByPk、del、save 兩種 autoInsert).
 - 變更紀錄: 2026-10-14;修正前 1979–4092 位元組 del 回未命中、selectByPk 回 null,4093 位元組起 del 回 `{n:1,nDeleted:0,ok:0,err}`、selectByPk reject,save 之 err 依長度而異.
+
+## R-PKFIND-01 條件以字串限定主鍵者,只讀取該些主鍵之列
+
+- 狀態: 已套(2026-12-27,晚於 1.0.125).
+- 單一擁有者: `getFindPks`(由條件取主鍵清單)、`readByPks`(以主鍵取列).
+- 規則:
+  1. **條件形狀**(`cvOrmFind` 所回傳之複本): 最上層,或最上層 `$and` 之任一項(只看一層),其 `id` 為下列之一者即以主鍵取列;多項皆合者取先出現者(先最上層後 `$and`,同一欄先 `$eq` 後 `$in`).
+
+     | 條件之 `id` | 讀取 | 理由 |
+     |---|---|---|
+     | 字串;`{ $eq: 字串 }`;`{ $in: [全為字串] }`(含空陣列);上列另帶 `$ne`、`$nin`、`$gt` 等 | 該些主鍵 | 與其餘條件皆為 AND,命中之列必在清單內 |
+     | 同上,而任一字串含 U+FFFD | 整表 | 舊版以含孤立代理字元之主鍵寫入之列,`id` 讀回為 U+FFFD 而與鍵不同;README 所載之清除法 `delAll({ id: row.id })` 須找得到(R-ORMSTR-01) |
+     | `null`、數字、布林、`Date`;`$in` 混有非字串;只有 `$ne`、`$nin`、`$gt`、`$gte`、`$lt`、`$lte` | 整表 | 不能由主鍵限定 |
+     | 只在 `$or` 內;在 `$and` 之項之下層 `$and` 內;未限定 `id`;無條件 | 整表 | 同上(下層 `$and` 屬可限定而不套,以維持判斷簡短) |
+
+  2. **不改寫條件**: 清單只限定讀取範圍,取得之列一律再以原條件之 `mkMatch(fc)` 判定(`delAll` 於交易內再判一次,R-DELALL-01 規則 3).
+  3. **次序同整表讀取**: 依 `keyValueToBuffer(key)` 之位元組序,不可用字串序(UTF-16 序,補充平面字元與 U+E000 以上者相反);重複之主鍵只取一次,重複與否以編碼後之位元組為準(相異之主鍵可編碼為同一鍵,已知限制 ②).
+  4. **讀前重設與同步**: `prepareRead` 之後於同一次同步執行內取完全部主鍵,不可 `await`(R-READ-01 規則 1、R-CLOSE-01 規則 2),令各列出自同一快照;空清單亦經 `prepareRead`.
+  5. **鍵長**: 經 `keyFits`,超過者視為不存在(R-READ-03).
+  6. **`useCache`**: `select` 於 `useCache` 為 true 時一律整表,以主鍵取得之結果不得成為快取;`delAll` 不經快取,一律套用.
+- 與整表讀取之差異(2026-12-27 以改前副本逐格對拍所得,皆載於 README〈破壞性變更〉該版之節):
+  - 他列無法解碼者: `select`、`delAll` 由整批 reject 改為照常完成;所指定之列自身無法解碼者仍 reject,訊息與事件相同.較合理之處: 該列與條件無關,且 `selectByPk`、`del` 原即如此.
+  - 鍵與列內 `id` 不同之列(下列已知限制 ①): 不能以列內之 `id` 找到.較合理之處: `selectByPk`、`save`、`del` 原即以鍵查找.
+  - 長 64 以上且含 U+0001～U+0004 之主鍵: `delAll({ id })` 由回 `n: 0` 而列仍在,改為刪除(下列已知限制 ②).
+  - 走訪途中之環境層錯誤(讀碼所得,未實測): lmdb-js 之 `getRange` 只建立錯誤而不拋(`node_modules/lmdb/read.js:788`),`get` 會拋(`read.js:139`),故以主鍵取列者較嚴;開始讀取時之錯誤(MDB_READERS_FULL)兩者皆 reject.
+- 已知限制:
+  - ① **鍵與列內 `id` 不同之列**之來源: 他方直接寫入;本套件之寫入函數存入者為 `toJSON` 所回傳且其 `id` 不同——`insert`、`insertBulk` 之類別實例,及 `insert`、`insertBulk`、`save` 之同時自有 `toJSON` 函數與自有 `constructor` 欄(非 `Object`)之物件.其餘寫入路徑(5 種 × 列之種類 4 種 × 主鍵 10 種,`save` 另加類別實例)皆相同.此種列於 `useCache` 為 true 之 `select` 仍以列內 `id` 查得到(讀整表)而 `delAll` 刪不到,為系列最低要求①(兩者命中相同)之例外.是否於寫入時拒絕待裁示.
+  - ② 長 64 以上且含 U+0001～U+0004 之主鍵,lmdb-js 3.5.12 之 `getRange` 還原之鍵有誤: 整表讀取之 `delAll`(他欄條件、無條件)刪不到該列而回 `n: 0`(2026-12-27 實測,本規則之前即如此).此種主鍵另可與較短之主鍵編碼為同一鍵(`ordered-binary` 於長 64 以上者不跳脫 U+0001～U+0004):兩者共用一列,`save` 其一即取代另一;例 62 個 `a` 接 U+0001,與 62 個 `a` 接 U+0004、U+0001.本規則以編碼後之位元組去除重複,故兩者皆列於 `$in` 時只回傳一列.是否於寫入時拒絕此種主鍵,見排程第 1684 項.
+  - ③ `$in` 達數千項者,耗時多在 mingo 逐項比對: 5,000 列 × 10,000 項為 1,106 ms(改前 3,590 ms),100 列 × 10,000 項為 62 ms(改前 45 ms).
+- 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `getFindPks\(|readByPks\(|readAll\(`,預期 5 處: `getData` 之 `getFindPks`、`readByPks`、`readAll` 各 1(`select` 所用),`delAll` 之 `getFindPks` 1 處、`readByPks` 與 `readAll` 同一行 1 處.
+- 站點全集與判準: `select`(經 `getData`)、`delAll` 已套;其餘讀取(`selectByPk`、`save`、`del`)收主鍵而非條件,不適用.
+- 變異(2026-12-27): 改動行之機械變異 60 項殺 58,存活 2 項為等價(`delAll` 傳給讀取函數之操作別只用於已關閉之訊息,而其 catch 一律改寫之);自訂變異(字串序、逐筆讓出、不重設讀交易、以主鍵取得者成為快取、`$or` 視同 `$and`、U+FFFD 亦以主鍵查找)6 項全殺.`readByPks` 內略過 `undefined` 之判斷拿掉後結果相同(條件必含 `id`,`undefined` 不會命中),保留以維持其回傳只含存在之列.
+- 測試: `test/unit-find-bypk.test.mjs`(82 案,修前紅 49、對照 33;案名標〔修前紅〕或〔對照〕;不讀整表以 `test/tools/spyReads.mjs` 計 `getRange`、`get` 之次數,不以耗時驗;1200 組隨機條件以 `useCache` 之實例〔一律整表〕為對照)、`test/unit-crossprocess.test.mjs` 1～3、28～32(他程序提交後立即讀取)、`test/unit-wellformed.test.mjs` 之清除路徑(U+FFFD).
 
 ## R-CLOSE-01 close() 之後(含進行中)之操作一律 reject,不得與查無同形
 
@@ -76,8 +110,8 @@
 
 - 狀態: 已套(2026-10-12;規則 3~5 為 2026-12-24,排程第 1534 項).
 - 規則:
-  1. delAll 一律經 `readAll('delAll', true)`(`:1600`)直讀,不經 useCache 之快取(比照規格 w-orm-level 段第 761 行).
-  2. 刪除對象以 `readAll('delAll', true)` 取得各筆 `{key, value}`;有條件者逐筆以 `new mingo.Query(fc).test(value)` 判定命中(`fc` 為 R-FIND-01 入口檢核所回傳之複本, 2026-10-17 起; 此前直接用呼叫端之 `find`),並**依資料庫之實際鍵刪除**(2026-10-14 起,主控裁示 D4).不得以一般物件加 `in`(含 wsemi `haskey`)判定: 主鍵為 constructor、toString、__proto__ 等會因原型鏈被誤判;亦不得以值之 `id` 欄刪除: 值不帶有效 id 者(他方寫入)使 `client.del(undefined)` 拋錯,整表無從以 delAll 清空、其前已刪者不回滾,且該錯誤若為該事件迴圈第一筆寫入,其後立即之 close 使行程崩潰(R-WRITE-02).
+  1. delAll 一律直讀資料庫,不經 useCache 之快取(比照規格 w-orm-level 段第 761 行): 條件以字串限定主鍵者經 `readByPks('delAll', pks)` 只讀該些主鍵之列(R-PKFIND-01,2026-12-27 起),其餘經 `readAll('delAll', true)`.
+  2. 刪除對象以規則 1 之讀取取得各筆 `{key, value}`;有條件者逐筆以 `new mingo.Query(fc).test(value)` 判定命中(`fc` 為 R-FIND-01 入口檢核所回傳之複本, 2026-10-17 起; 此前直接用呼叫端之 `find`),並**依資料庫之實際鍵刪除**(2026-10-14 起,主控裁示 D4).不得以一般物件加 `in`(含 wsemi `haskey`)判定: 主鍵為 constructor、toString、__proto__ 等會因原型鏈被誤判;亦不得以值之 `id` 欄刪除: 值不帶有效 id 者(他方寫入)使 `client.del(undefined)` 拋錯,整表無從以 delAll 清空、其前已刪者不回滾,且該錯誤若為該事件迴圈第一筆寫入,其後立即之 close 使行程崩潰(R-WRITE-02).
   3. **刪除當下再判條件**: 規則 2 所得之鍵只是候選;於同一個 `client.childTransaction`(`:1621`)之同步回調內逐鍵重讀再判,仍命中才 `client.remove`,`nDeleted` 為實際刪除數.有條件者以 `client.get` 重讀,**回 `undefined`(已不存在)者須先排除**——mingo 對 `undefined` 判 `{ st: { $ne: 'new' } }`、`{ x: null }` 為命中(實測);無條件者以 `client.doesExist` 判,不解碼,故預讀後才變成無法解碼之列仍可刪除.
   4. **全有全無**: 任一列重讀拋錯(無法解碼)或提交失敗者整個交易回滾,整批 reject 而一筆不刪.須用 `childTransaction`;非同步 `client.transaction` 之回調拋錯時已刪者不回滾(實測,同 R-WRITE-01 規則 3).
   5. **無候選鍵者不開寫交易**: 直接回 `{ n: 0, nDeleted: 0, ok: 1 }`,因此於關閉前已完成全部資料庫存取而照常回傳(R-CLOSE-01 規則 3).不改採「整張表於寫交易內掃描」: 寫鎖持有時間隨全表增長,且無命中而遇關閉時會改為 reject.
@@ -383,6 +417,7 @@
 
 ## 〈破壞性變更紀錄〉
 
+- 2026-12-27(排程第 1625 項,lm1625,R-PKFIND-01;晚於 1.0.125;不設過渡期;README〈破壞性變更: conditions that name the `id`〉)——`select`、`delAll` 之條件以字串限定 `id` 者改為只讀取該些主鍵之列,回傳形狀、次序、事件不變,惟: ① 鍵與列內 `id` 不同之列(他方直接寫入,或存入 `toJSON` 所回傳之另一 `id` 者)不再能以列內之 `id` 查得或刪除;② 他列無法解碼時不再整批 reject;③ 長 64 以上且含 U+0001～U+0004 之主鍵,`delAll({ id })` 由回 `n: 0` 而列仍在改為刪除.
 - 2026-12-26(R-MERGETYPE-01 改寫、R-VIEWBYTES-01 增訂,見 `rulebook_row.md`;晚於 1.0.124;不設過渡期;README〈破壞性變更〉該版之節)——① `save` 預設(未給 `merge` 或不為 `false`)更新既有之列,有給之欄以新值整個取代,不分純量、陣列、物件(原同為一般物件或同為陣列者往內合併,同日稍早之 R-MERGETYPE-01 亦然):只給物件欄之部分鍵者,其餘鍵不再保留且不報錯,須先讀出再整欄寫回;陣列縮短或置空者如實存入並計為變更.② 給了之欄其值內之 `undefined` 不再保留庫內同名之巢狀鍵或陣列元素.③ 自有鍵 `__proto__` 之值為物件或陣列者,更新既有之列時如實存入,讀回之鍵名同插入(`__proto_`;原不存入).④ `SharedArrayBuffer` 以位元組存入,讀回為 `Buffer`(原存為 `{}`).⑤ 任一筆含 `Blob`(含 `File`)者 `insert`、`insertBulk`、`save` 整批 `reject`(原存為 `{}` 而不報錯).`option.merge` 為 `false` 之整筆覆寫不變.
 - 2026-12-26(R-MERGETYPE-01、R-VIEWBYTES-01,見 `rulebook_row.md`;晚於 1.0.123;不設過渡期;README〈破壞性變更: binary values, and `save` with a different kind of value〉)——① 型別陣列、`DataView` 以位元組存入,讀回為 `Buffer`;`BigInt64Array`、`BigUint64Array` 由拒絕改為接受.② `save` 更新既有之列,庫內值與新值不是同一類者以新值整個取代(原保留舊值或混入舊值).③ 二進位值與帶 `toJSON` 之物件,存入後之內容相同者 `nModified: 0`(原恆回 1 者:`ArrayBuffer`、陣列內之 `Uint8Array` 與 `Buffer`、`URL` 等).
 - 2026-12-26(R-ROWUNIT-01、R-UNDEF-01、R-EMPTYROW-01、R-EMPTYOPT-01,見 `rulebook_row.md`;晚於 1.0.123;w-orm 系列一致,不設過渡期;README〈破壞性變更: rows and fields that are not given〉)——① 同一物件於一批內出現多次而未帶主鍵者各自補主鍵(原 `insert` 只寫一筆、`insertBulk` 整批 reject、`save` 只存一筆);同一物件既為某列又為他列之欄值者,欄值不再被補 `id`.② 值為 `undefined` 之欄不存入(原存成值為 `undefined` 之鍵,陣列內者讀回 `undefined`),陣列內者存為 `null`;`save` 不計為變更(原庫內沒有該欄者回 `nModified: 1` 並寫入該鍵).③ `[{}]` 為一列沒有主鍵之資料(原視為無數據).④ `save` 無數據時 `option` 讀取即拋錯者整批 reject(原回 `[]`).

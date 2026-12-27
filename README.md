@@ -15,7 +15,8 @@ An operator for lmdb in nodejs.
 - 適用:本機內嵌、免架設資料庫伺服器,由單一程序寫入、其他程序需讀到最新數據
 - 適用:服務運行中須產生一致性備份(專屬函數 `backup`)
 - 不適用:多個程序同時寫入同一資料表(僅保證單一程序內之寫入原子性),請改用 w-orm-mongodb、w-orm-postgresql 或 w-orm-reladb
-- 不適用:大量數據之頻繁條件查詢(`select` 讀出全表於記憶體過濾,無索引),請改用 w-orm-reladb、w-orm-postgresql 或 w-orm-mongodb
+- 適用:以主鍵取列(`selectByPk`,或條件以字串限定 `id` 之 `select`、`delAll`),只讀取該些列,耗時不隨整表列數增加
+- 不適用:大量數據之頻繁非主鍵條件查詢(條件未以字串限定 `id` 者,讀出全表於記憶體過濾,無索引,期間佔用主執行緒),請改用 w-orm-reladb、w-orm-postgresql 或 w-orm-mongodb
 
 ## API 一覽
 <!-- wpt:api:start -->
@@ -80,6 +81,8 @@ A primary key (`id`) may take at most 1978 bytes once encoded as an LMDB key: it
 
 `save` handles a row whose key is too long, or whose value cannot be serialized, as a failure of that row only: that row gets `ok: 0` with `err`, and the other rows are saved. A row that is not an object, or that holds a `Blob`, rejects the whole call of `save` too. `selectByPk`, `del` and the lookups inside `save` treat a key that is too long as not found, because such a key cannot exist.
 
+Do not use an `id` that has 64 or more characters and contains one of the control characters U+0001 to U+0004. `lmdb-js` can encode it to the same key as a different, shorter `id`; the two then share one row, and saving one replaces the other.
+
 ### Consistent backup: `backup(fpTar, { compact })` (一致性備份)
 
 Copying or compressing `data.mdb` while the table is being written can read pages in the middle of a write and give an inconsistent backup. `backup` uses the LMDB environment copy (`mdb_env_copy`, `lmdb-js` `backup(path, compact)`), which runs inside a read transaction: the result is a complete snapshot of one commit point, whether the writes come from this process or from another one, and writers are not blocked. It is an extension of `w-orm-lmdb`; the other `w-orm-*` backends have no counterpart (so it is an instance method, not part of the shared series functions; a separate exported function would also change the export shape of the UMD build).
@@ -100,6 +103,24 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: large database with non-stop writes**: when the database is fairly large and writes arrive without any pause while the backup runs (for example a loop that keeps committing as fast as it can), the backup can stall for a long time. Measured with a database of about 12MB and a continuous write load of over a hundred batches per second, a backup occasionally ran for more than 100 seconds; plain `lmdb-js` `db.backup` shows the same behaviour, so it comes from the LMDB layer and not from `WOrmLmdb`. While the backup is stalled the writes are not blocked, and `close()` keeps waiting for the backup (see above). Let the writes pause now and then during a backup, or back up when fewer writes are coming in.
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
+
+### Breaking changes (破壞性變更: conditions that name the `id`)
+
+Applies to the release after 1.0.125. There is no transition period and no option for the old behavior. The current rules are under "Conditions that name the `id` read only those rows" below.
+
+- **A row whose key differs from its `id` field is no longer found by that `id`**
+    - Before: `select({ id })` and `delAll({ id })` read the whole table and compared the `id` field.
+    - Now: they look the row up by key, as `selectByPk`, `save` and `del` always did, so such a row is not found.
+    - Affected: rows that another program wrote straight into LMDB under another key, and rows that this package stored from an object whose `toJSON` returns another `id`. Rows stored from objects without a `toJSON` are not affected.
+    - What to do: use a condition on another field, or write the row again under its own `id`.
+- **A row that cannot be decoded no longer fails a call that names other rows**
+    - Before: one such row anywhere in the table made `select({ id: 'a' })` and `delAll({ id: 'a' })` reject.
+    - Now: they reject only when a row they name cannot be decoded. `delAll({ id: 'a' })` deletes the row.
+    - What to do: nothing, unless you relied on such a call to notice a damaged table. `select()` still rejects.
+- **`delAll({ id })` deletes a row whose `id` has 64 or more characters and contains one of U+0001 to U+0004**
+    - Before: it reported `n: 0` and the row stayed, although `select` returned it.
+    - Now: the row is deleted. A `delAll` that does not name the `id` still leaves such a row, because `lmdb-js` gives back a wrong key when it lists the table.
+    - What to do: nothing.
 
 ### Breaking changes (破壞性變更: `save` replaces a given field as a whole, `SharedArrayBuffer` and `Blob`)
 
@@ -305,6 +326,40 @@ Accepted:
 Rejected as a whole: a value that is not a condition object (`null`, array, string, number, boolean, function, `Date`, `RegExp`, `Map`, `Set`, class instance, ...); any other operator (`$not`, `$nor`, `$regex`, `$options`, `$exists`, `$where`, `$expr`, `$type`, `$mod`, `$elemMatch`, `$size`, `$all`, ...); field-level `$and`/`$or`; `undefined`, `NaN`, `Infinity`, invalid `Date`, `BigInt`, function, `Symbol` or `RegExp` values; array or nested-object equality; `$nin: []`, `$and: []`, `$or: []`, `{}` inside `$and`/`$or`, `{ field: {} }`; `null` in `$gt`/`$gte`/`$lt`/`$lte`/`$in`/`$nin`; symbol keys, getters, non-enumerable keys, sparse arrays.
 
 Semantics are MongoDB-style: `{ f: null }` matches rows where `f` is `null` or missing, and `$ne: x` (x is not `null`) and `$nin` also match rows where the field is `null` or missing, while `$ne: null` excludes them. A field name that is also a member of `Object.prototype` (`constructor`, `toString`, `hasOwnProperty`, ...) is treated as missing in rows that do not have it as an own field. A scalar or `$in` condition on an array-valued field still matches by element (`{ tags: 'x' }` matches `tags: ['x', 'y']`). For the same result on every `w-orm-*` backend, write it out explicitly: exclude null/missing with `{ $and: [{ f: { $ne: null } }, { f: { $ne: x } }] }`, include them with `{ $or: [{ f: null }, { f: { $ne: x } }] }`.
+
+### Conditions that name the `id` read only those rows (條件以字串限定 `id` 者只讀取該些列)
+
+`select` and `delAll` look rows up by key, without reading the rest of the table, when the condition limits `id` to given strings at its top level or in one of the items of a top-level `$and`:
+
+```alias
+await wo.select({ id: 'a' })
+await wo.select({ id: { $eq: 'a' } })
+await wo.select({ id: { $in: ['a', 'b'] } })
+await wo.select({ id: 'a', status: 'new' })
+await wo.select({ $and: [{ status: 'new' }, { id: { $in: ['a', 'b'] } }] })
+```
+
+The whole condition is then checked on those rows. The rows and their order are the same as when the whole table is read: the order is that of the table (by the bytes of the encoded key), not that of the `$in` list, and an `id` given twice returns one row.
+
+Every other condition reads and decodes the whole table and blocks the main thread meanwhile. That includes a condition without `id`, one with `id` only inside `$or`, `$ne`, `$nin`, `$gt` and the like on `id`, `null` or a value that is not a string for `id` (also inside `$in`), and an `id` that contains U+FFFD (so that the old rows described under "Strings must be well-formed" can still be found by the `id` they read back as). With `useCache: true`, `select` works on the whole table and its cache whatever the condition is, while `delAll` never uses the cache.
+
+Median time of one call in milliseconds, before and after this change (Windows 11, Node.js 26.15, `lmdb-js` 3.5.12). Reading the whole table is still what a condition without `id` costs:
+
+| Rows × size of a row | `{ id }` before | `{ id }` now | `$in` with 10 ids before | `$in` with 10 ids now |
+|---|---|---|---|---|
+| 1,000 × 200 bytes | 1.8 | 0.02 | 3.5 | 0.13 |
+| 1,000 × 2 KB | 2.6 | 0.02 | 5.0 | 0.13 |
+| 5,000 × 200 bytes | 11.7 | 0.03 | 15.3 | 0.09 |
+| 5,000 × 2 KB | 11.1 | 0.02 | 15.8 | 0.16 |
+| 20,000 × 200 bytes | 35.5 | 0.02 | 84.6 | 0.06 |
+| 20,000 × 2 KB | 92.5 | 0.04 | 119.0 | 0.11 |
+
+With thousands of ids in `$in`, comparing them takes most of the time: 10,000 ids took 1,106 ms on a table of 5,000 rows (3,590 ms before) and 62 ms on a table of 100 rows (45 ms before). Split such a list, or call `selectByPk` for each id.
+
+Limitations:
+
+- A row is found by its key, not by its `id` field. The two are the same for every row that this package stores, except for a row object whose `toJSON` returns another `id`: `insert` and `insertBulk` store what the `toJSON` of a class instance returns, and `insert`, `insertBulk` and `save` do so for an object that has both its own `toJSON` function and its own field named `constructor`. Such a row, or one that another program wrote straight into LMDB under another key, is not found by the `id` it holds (`select` with `useCache: true` works on the whole table and still finds it, `delAll` does not). Use a condition on another field.
+- A row that cannot be decoded makes the call reject only when the condition names it. A condition that reads the whole table rejects whenever any row cannot be decoded.
 
 ### Breaking changes (破壞性變更: condition whitelist)
 

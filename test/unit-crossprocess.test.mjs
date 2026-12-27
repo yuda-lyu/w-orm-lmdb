@@ -225,6 +225,39 @@ describe('crossprocess', function() {
             await pause(2)
             rec(27, { rs: rs27, fv: _.pick(await wo.selectByPk(id(27)), ['a', 'b']) })
 
+            //28～32為條件由主鍵限定而只取該些列者(R-PKFIND-01); 1～3之select({ id })亦屬之
+
+            //28 select($in) x 他程序新增、更新、刪除
+            await wo.insert([{ id: `${id(28)}u`, v: 'old' }, { id: `${id(28)}d`, v: 'x' }])
+            await priorRead()
+            put(`${id(28)}i`, { id: `${id(28)}i`, v: 'B' })
+            put(`${id(28)}u`, { id: `${id(28)}u`, v: 'new' })
+            remove(`${id(28)}d`)
+            rec(28, _.map(await wo.select({ id: { $in: ['d', 'i', 'u'].map((c) => `${id(28)}${c}`) } }), 'v'))
+
+            //29 select(id與他欄) x 他程序把列改為不符條件
+            await wo.insert({ id: id(29), v: 'x' })
+            await priorRead()
+            put(id(29), { id: id(29), v: 'y' })
+            rec(29, [_.size(await wo.select({ id: id(29), v: 'x' })), _.size(await wo.select({ id: id(29), v: 'y' }))])
+
+            //30 delAll({ id }) x 他程序新增
+            await priorRead()
+            put(id(30), { id: id(30), v: 'B' })
+            rec(30, { rs: await wo.delAll({ id: id(30) }), fv: await final(id(30)) })
+
+            //31 delAll(id與他欄) x 他程序把列改為不符條件: 不得誤刪
+            await wo.insert({ id: id(31), v: 'x' })
+            await priorRead()
+            put(id(31), { id: id(31), v: 'keep' })
+            rec(31, { rs: await wo.delAll({ id: id(31), v: 'x' }), fv: await final(id(31)) })
+
+            //32 delAll({ id }) x 他程序已刪除: 實際刪除0筆
+            await wo.insert({ id: id(32), v: 'x' })
+            await priorRead()
+            remove(id(32))
+            rec(32, await wo.delAll({ id: id(32) }))
+
         }
 
         //exit
@@ -378,6 +411,32 @@ describe('crossprocess', function() {
     vans[27] = times({ rs: [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }], fv: { a: 1, b: 2 } })
     it(`should get ${JSON.stringify(vans[27])} for save with partial fields after another process updated`, async function() {
         assert.strict.deepStrictEqual(vget[27], vans[27])
+    })
+
+    //28～32於只取主鍵之列以前即為綠, 為結果不變之對照
+    vans[28] = times(['B', 'new'])
+    it(`should get ${JSON.stringify(vans[28])} for select by $in after another process inserted, updated and deleted`, async function() {
+        assert.strict.deepStrictEqual(vget[28], vans[28])
+    })
+
+    vans[29] = times([0, 1])
+    it(`should get ${JSON.stringify(vans[29])} for select by id and another field after another process updated`, async function() {
+        assert.strict.deepStrictEqual(vget[29], vans[29])
+    })
+
+    vans[30] = times({ rs: { n: 1, nDeleted: 1, ok: 1 }, fv: null })
+    it(`should get ${JSON.stringify(vans[30])} for delAll by id after another process inserted`, async function() {
+        assert.strict.deepStrictEqual(vget[30], vans[30])
+    })
+
+    vans[31] = times({ rs: { n: 0, nDeleted: 0, ok: 1 }, fv: 'keep' })
+    it(`should get ${JSON.stringify(vans[31])} for delAll by id and another field after another process updated record to unmatch`, async function() {
+        assert.strict.deepStrictEqual(vget[31], vans[31])
+    })
+
+    vans[32] = times({ n: 0, nDeleted: 0, ok: 1 })
+    it(`should get ${JSON.stringify(vans[32])} for delAll by id after another process deleted`, async function() {
+        assert.strict.deepStrictEqual(vget[32], vans[32])
     })
 
 })

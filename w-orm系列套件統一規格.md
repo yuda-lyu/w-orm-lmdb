@@ -630,7 +630,7 @@ T8 已完成：README 已宣告單一行程內（同一實例，或同一路徑�
 
 **已知限制**（2026-10-12）：
 - 非關閉之環境層錯誤（如 `MDB_READERS_FULL`、環境失效、提交失敗）於 `save`、`del` 仍降為該筆 `ok: 0`，未依 T4 判為整批性錯誤。已知之真實觸發源（無法解碼之數據使 reader slot 洩漏）已根除，其餘尚未觀察到。
-- 無法解碼之數據無法以 `del` 刪除（該筆回 `ok: 0`），且使整表之 `select` 與 `delAll` 失敗。
+- 無法解碼之數據無法以 `del` 刪除（該筆回 `ok: 0`），且使讀取整表之 `select` 與 `delAll` 失敗；條件以字串限定主鍵而未指定該筆者不受影響（2026-12-27 起）。
 - 整批性錯誤發生於中途時，`save`、`del` 先前已處理之筆不回滾，呼叫端須重新讀取確認；`insert`、`insertBulk` 與 `delAll` 為全有全無，整批 `reject` 者未寫入亦未刪除任何一筆。（2026-12-24 修改；原文「整批性錯誤發生於中途時，先前已處理之筆不回滾，呼叫端須重新讀取確認。」，此前 `delAll` 亦屬之）
 - 讀前重設使 `lmdb-js` 每次讀取排一個計時器，實測時間與記憶體不劣於修正前。
 - 值非物件之紀錄（他方寫入，或 2026-10-14 前經陣列等元素寫入）之「命中」認定不一：`insert`、`insertBulk` 以鍵層判定為存在，`save`、`del`、`selectByPk` 以值是否為物件判定為不存在，與本規格「命中之判定基準須一致」不符（2026-10-14 列為已知限制，未統一）。
@@ -638,6 +638,8 @@ T8 已完成：README 已宣告單一行程內（同一實例，或同一路徑�
 - 實測平台為 Windows 11；修正後之測試斷言皆為確定性。
 
 **條件（find）白名單（T11）：已套**（2026-10-17）。`select`、`delAll` 於已關閉判定之後、任何讀取之前，呼叫 wsemi `cvOrmFind`（自成一個 `try` 且置於主 `try` 之前；失敗依 T10.3 先發出 `error` 事件再 `reject`，訊息原樣，不被其後 `catch` 之 closed 改寫，亦不重設快取），其後 `select` 與 `delAll` 共用之逐筆判定 `mkMatch` 只用檢核回傳之複本，複本無自有鍵者走「全部」分支；不再以 `iseobj(find)` 判斷分支。欄名同於 `Object.prototype` 成員者（`constructor` 等）以 null 原型淺複本判定，令其與不存在之欄位同為缺欄語意。`useCache` 已填入時壞條件仍 `reject`，`delAll` 壞條件不讀取、不刪除。測試 `test/unit-find-whitelist.test.mjs` 逐案執行案例表 241 案（另含訊息逐字等於共用檢核所給者、檢查之值即使用之值（頂層、`$or` 內、運算子物件內、熱快取、空條件判斷）、原型成員欄名之缺欄語意、Date 各位置、已關閉／關閉進行中／檢核途中關閉、檢核先於讀取、`useCache`、`delAll` 壞條件 `reject` 後立即 `close()` 不崩潰，共 286 案）。修正前之實測症狀（對 HEAD，案例表 239 案，未對修前版執行 H19、H20（預期使修前版長時間占用））：判定為「該拒收而接受」或「命中集合不符」者 121 案（最終測試對 HEAD 之 mocha 層紅 186 案），其中非條件物件之頂層值（`null`、`[]`、`'x'`、`123`、`true`、函數、`Date`、`Map`、`Set`、僅 Symbol 鍵、條件在原型上）使 `select` 回全表、`delAll` 刪光全表。
+
+**條件以字串限定主鍵者只讀取該些列：已實作**（2026-12-27，晚於 1.0.125）。`select`、`delAll` 之條件於最上層或最上層 `$and` 之任一項，對 `id` 為字串等值、`$eq` 字串或 `$in` 全為字串者，以主鍵取列後再以原條件判定，不讀取整表；次序與整表讀取相同（主鍵編碼後之位元組序），重複之主鍵只回傳一列。其餘條件、條件值含 U+FFFD 者，以及 `useCache` 開啟之 `select`，仍讀取整表。鍵與列內 `id` 不同之列（他方直接寫入，或存入 `toJSON` 所回傳之另一 `id` 者）不能以列內之 `id` 查得或刪除。
 
 ### w-orm-mongodb
 
@@ -709,6 +711,8 @@ GridFS 之寫入係先寫 chunks 再寫 files 文件，故違反唯一索引時 
 
 **二進位值：已實作**（2026-12-26，晚於 1.0.109）。第一層欄位值為 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者以所指範圍之位元組送出，`BYTEA` 欄讀回為 `Buffer`；JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。第一層欄位值為 `Blob`（含 `File`）者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k]]`）；自帶 `toJSON` 或 `toPostgres` 者以其回傳值存入。
 
+**數值等欄之位元組值、`BYTEA` 欄之陣列：已實作**（2026-12-27，晚於 1.0.110）。數值、日期、時間、布林欄（含以其為基底之 domain）收到位元組值者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: bytes can not be stored at [data[k]]`）；`BYTEA` 欄收到陣列者亦同（`invalid data: an array can not be stored at [data[k]]`）。有陣列或位元組值之 `insert`、`insertBulk` 於同一連線多查一句欄位型別，須有該表之 `SELECT` 權限。`TEXT` 等文字欄之位元組值為其 UTF-8 文字，`UUID` 欄之 16 個位元組為該識別碼，不合者由 PostgreSQL 拒絕，皆不變。修正前之實測症狀：驅動以二進位格式送出，長度恰合者靜默存成他值（`Buffer.from('1234')` 於 `INTEGER` 欄為 825373492）。
+
 **JSON、JSONB 欄收到陣列：已實作**（2026-12-26，晚於 1.0.109；此前 `[]` 靜默存成 `{}`，其餘陣列遭拒）。第一層欄位值為陣列而該欄型別為 `json`、`jsonb` 者以 JSON 存入，其他型別（如 `INTEGER[]`）仍存為 PostgreSQL 陣列。欄位型別於 `save` 取自預讀結果；`insert`、`insertBulk` 只在有陣列值時於同一連線多送一句查詢，須具該表之 `SELECT` 權限。
 
 **時限**（2026-12-25）：`opt.connectTimeoutMs`（預設 30000，含登入）、`opt.queryTimeoutMs`（預設 300000，逐句計）；後者同時以 `statement_timeout` 交給伺服器，由伺服器取消者 `code` 為 `57014`，該句確定未生效；伺服器不回應者於再等 5 秒後由本套件中斷連線，`code` 為 `TIMEOUT`，寫入之結果不明。逾時後同一連線不再送出任何語句，`del` 之其餘各筆回 `ok: 0`。
@@ -766,6 +770,8 @@ PostgreSQL 之協定以 int16 記綁定參數個數，上限為 65535，故單�
 - `save` 同批同主鍵：依輸入次序套用；較後一筆與較前者寫入後之內容相同時 `nModified` 為 `0`。
 
 **二進位值：已實作**（2026-12-26，晚於 1.1.104；此前存成其文字而不報錯）。`BLOB` 欄收到型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者，`insert`、`insertBulk`、`save` 皆存入所指範圍之位元組（含長度 0，mssql 亦同），讀回為 `Buffer`；欄有 setter 者，setter 收到呼叫端所給之值。非 `BLOB` 欄不轉換，JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。會存入資料庫之 `Blob`（含 `File`），`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k].<欄>]`）；`VIRTUAL` 欄、非 model 之鍵、由 setter 轉為他值者，以及 JSON 欄而自帶 `toJSON` 者不在此限。
+
+**不可存入位元組值之欄、二進位欄之 `null`：已實作**（2026-12-27，晚於 1.1.105）。文字、數值、日期、布林欄實際存入之值（經 setter 與 hook 之後）為 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: bytes can not be stored at [data[k].<欄>]`）；`DATE`、`DATEONLY` 欄以所給之值判定。`BOOLEAN` 欄之單一位元組 0、1 之 `Buffer` 仍存為布林；`VIRTUAL` 欄、非 model 之鍵不在此限。model 內以字串所寫之型別依型別名歸類，認不出者（如 `BIT`、`XML`）不檢核。mssql 之二進位欄給 `null` 者存為 `NULL`（此前由伺服器拒絕），`insertBulk` 之字串與數字陣列存入與 `insert` 相同之位元組。修正前之實測症狀：mssql 之 `NVARCHAR` 欄以 UTF-16 解讀位元組、`UNIQUEIDENTIFIER` 欄成為他識別碼，sqlite 之文字欄存成 BLOB 值，皆不報錯；sqlite 之 `UUID`、`ENUM`、`TIME`、`BOOLEAN` 欄收到 `DataView` 時整個行程中止。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值——為 UUIDv7 格式之 36 碼字串，具單調遞增性，主鍵接近順序遞增可減少 B-tree 索引之頁面分裂；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。
 
@@ -913,6 +919,8 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 **與 `insert` 之效能差異**：兩者皆於單一交易內逐句寫入，`insertBulk` 少一次主鍵查詢之啟動。提供本函數主要係為語義（全有全無）與跨套件之可替換性。
 
 **條件（find）白名單（T11）：已套**。`select`、`delAll` 於匯入 model 與開啟資料庫之前以 `cvOrmFind`（`maxIn: 2000`、`maxList: 999`）檢核並只用其複本；整個條件內相異之主鍵值合計至多 2000 個，因每個皆須由 Jet 判定。條件只能引用 model 所宣告且 Jet 可對應型別之欄，引用 `TIME`、`ENUM`、`JSON`、`BLOB` 等欄者整批 `reject`。`DATE` 欄以牆上時間比較（Jet 不存時區）。`$ne`、`$nin` 遇 `NULL` 依 T11.4 之 SQL 三值。
+
+**二進位值：未實作**（2026-12-27 實測，1.0.125）。`BLOB` 欄之任何值皆以其文字之 UTF-16 存入（`Buffer [1, 2, 3]` 為 `01 00 02 00 03 00`，`Uint8Array` 為文字 `1,2,3`），無法存入所給之位元組；文字欄之 `Uint8Array` 存為 `97,98,99`，`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 存為 `[object …]`；數值欄之 `Uint8Array [1, 2, 3]` 存為 `123`、日期欄存為 2001-02-03、布林欄存為 `true`，皆不報錯。`null` 正常。
 
 ### w-orm-lowdb
 

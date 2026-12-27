@@ -43,3 +43,6 @@
 | 2026-12-26 | 自有套件 | wsemi 或 w-orm 共用層(共用函數候選) | 承本日〈共用函數候選〉列: 另增 `src/mergeRow.mjs`(三套件相同);抽出時一併評估 | 帳本 `rulebook_row.md`〈列處理函數〉 |
 | 2026-12-26 | 自有套件 | w-orm-lmdb(寫入 `SharedArrayBuffer`、`Blob`) | 承本日〈存為 `{}` 而不報錯〉列: 已修,前者以位元組存入,後者(含 `File`)整批拒絕 | 帳本 `rulebook_row.md` R-VIEWBYTES-01 規則 1、6 |
 | 2026-12-26 | 自有套件 | w-orm-lmdb(`save`) | 承本日〈另增 `src/mergeRow.mjs`〉列: 該檔已刪(改為整欄取代,以一行表達),抽出共用函數時不含.承 2026-12-24 列之「`merge` 遇庫內為含數字 `length` 之物件而輸入為較短陣列者,結果多出空元素」: 不再發生;`isEqual` 之二項(`Map` 之鍵值互換、自有鍵 `__wrapped__`)仍在 | 帳本 `rulebook_row.md` R-MERGETYPE-01、R-SAVE-01〈已知限制〉 |
+| 2026-12-27 | 自有套件 | w-orm-lmdb(`insert`、`insertBulk`、`save`) | #40 存入 `toJSON` 所回傳者而其 `id` 與主鍵不同時,列內之 `id` 與鍵不同: `selectByPk`、`del` 與以 `id` 為條件之查詢皆不能以該 `id` 找到.建議於寫入時整批拒絕(同 `Blob` 之處置),或以主鍵覆寫存入內容之 `id`;屬寫入結果之改變,待裁示 | 帳本 R-PKFIND-01〈已知限制〉①;`test/unit-find-bypk.test.mjs` 之 limitation 各案 |
+| 2026-12-27 | 自有套件 | w-orm-lmdb(`delAll`) | #41 長 64 以上且含 U+0001～U+0004 之主鍵,lmdb-js 3.5.12 之 `getRange` 還原之鍵有誤,條件未限定 `id` 之 `delAll`(含無條件)回 `n: 0` 而列仍在.建議交易內以「列內 `id` 之鍵存在且內容相同」為後備,或於寫入時拒絕此種主鍵;待裁示 | 帳本 R-PKFIND-01〈已知限制〉②;558 組主鍵實測 |
+| 2026-12-27 | 自有套件 | w-orm-level(`select`) | #42 條件為 `{ id: 字串 }` 時同樣走訪整表再過濾(讀碼所得,未量測).本套件改以主鍵取列後,5,000 列由約 11 ms 降為 0.03 ms 以內,可評估比照;須一併處理取列次序、重複主鍵、讀回 `id` 與鍵不同之舊列 | w-orm-level `src/WOrmLevel.mjs:746`、`:784`;帳本 R-PKFIND-01 |

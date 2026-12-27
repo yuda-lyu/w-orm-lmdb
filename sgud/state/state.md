@@ -3,8 +3,9 @@
 本檔只記現況,不寫過程(過程見 `sgud/exp/experience.md`);各功能之規則與盤點指令見 `sgud/rule/rulebook.md`.
 
 - 本輪(ol1534,2026-12-24;排程第 1534、1518、1215、1347 項屬本套件之部分): `delAll` 於同一寫交易內再判條件才刪、全有全無;`del` 之 `nDeleted` 依實際刪除;`save` 只存自有可列舉欄位;`option.autoInsert` 只有嚴格 `false` 才關閉;`backup` 目標之實際位置改用 wsemi `fsRealPath`(懸空連結亦擋).皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.歷輪紀錄見 `state_rounds_20261224.md`.
-- 版號與依賴: `package.json` 為 1.0.124;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.127`.上列本輪改動晚於 1.0.122,未改版號;`dist/`、`docs/` 於發布時產製.
-- 最近一次驗證(2026-12-26,`save` 以給了之欄整個取代、`SharedArrayBuffer` 以位元組存入、`Blob` 整批拒絕,晚於 1.0.124): 2026-12-27 改內容比對後 `npm test` 為 **4758 passing / 211 pending / 0 failing**.改前改後比對: 預設 5156 組新舊值中 327 組不同(有給之欄為陣列或物件而缺庫內內容者),17 組只差鍵序,餘 4812 組、`merge: false` 5156 組與 225 段操作序列 0 處不同.變異見 `rulebook_row.md`.
+- 版號與依賴: `package.json` 為 1.0.125;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.127`.`dist/`、`docs/` 於發布時產製.
+- 最近一次驗證(lm1625,2026-12-27,條件以字串限定主鍵者只讀取該些列,晚於 1.0.125): `npm test` 為 **4846 passing / 211 pending / 0 failing**;`unit-find-bypk`、`unit-crossprocess` 於 wsemi 1.9.128 為 114 passing.改前改後對拍: `select` 4,200 組、`delAll` 420 組 0 處不同(不含 README 所載之三項差異).變異與修前紅見帳本 R-PKFIND-01.外審 1 項(相異之兩主鍵編碼為同一鍵時重複回傳)已修並增 1 案;只於 Windows 實測.
+- 前次驗證(2026-12-26,`save` 以給了之欄整個取代、`SharedArrayBuffer` 以位元組存入、`Blob` 整批拒絕,晚於 1.0.124): 2026-12-27 改內容比對後 `npm test` 為 **4758 passing / 211 pending / 0 failing**.改前改後比對: 預設 5156 組新舊值中 327 組不同(有給之欄為陣列或物件而缺庫內內容者),17 組只差鍵序,餘 4812 組、`merge: false` 5156 組與 225 段操作序列 0 處不同.變異見 `rulebook_row.md`.
 - 前次驗證(2026-12-26,主控,`package.json` 為 1.0.123,`wsemi ^1.9.127`): 全套 **4710 passing / 211 pending / 0 failing**;`unit-backup` 之保留裝置名一案改為安裝之 wsemi 為 1.9.128 以上才執行,較舊者計入 pending.
 - 前次驗證(2026-12-26,輸入之列五條規則與 `save` 之合併、二進位值二條規則,晚於 1.0.123): 全套 **4711 passing / 210 pending / 0 failing**(以 wsemi 1.9.128 之編譯複本代換);wsemi 1.9.127 為 4710 passing、1 failing,紅者為 `unit-backup` 之保留裝置名(期望屬 1.9.128,改前 `src` 同樣為紅).改前改後比對: 五條規則 14642 案 0 處不同;二條規則 14846 案中 88 案不同,逐類核對皆為該二條規則所定者.變異見 `rulebook_row.md`;`src` 與改動之測試檔 eslint 0 錯誤.
 - 前次驗證(2026-12-26,配合 wsemi 1.9.128,晚於 1.0.123): 以該版之編譯複本代換後執行全部 29 檔,4431 passing、8 failing、210 pending,8 案為 `unit-errmsg` 之 `AggregateError`(R-ERRMSG-01);期望改寫並增 9 案(`unit-errmsg` 8、`unit-backup` 1)後,該 2 檔 316 案全綠,於較舊之 wsemi 為紅.`src` 未改.
@@ -16,6 +17,7 @@
 |---|---|---|---|
 | 基本讀寫(select、selectByPk、insert、insertBulk、save、del、delAll)、`useCache`、`autoGenPk` | 已套 | R-WRITE-01、R-WRITE-02 | `unit-basic`、`unit-cache`、`unit-autogenpk`、`unit-insert`、`unit-insertbulk`、`unit-save`、`unit-del`、`unit-delall`、`unit-returnlist`、`unit-writeerror`、`unit-multiinstance` |
 | 讀取可見他方提交(跨程序、同程序多實例) | 已套 | R-READ-01 | `unit-crossprocess`、`unit-multiinstance`、`unit-concurrency`、`unit-readerror` |
+| `select`、`delAll` 之條件以字串限定 `id` 者(等值、`$eq`、`$in`,含最上層 `$and` 之任一項)只讀取該些主鍵之列;其餘條件與 `useCache` 之 `select` 讀取整表 | 已套(2026-12-27,晚於 1.0.125) | R-PKFIND-01 | `unit-find-bypk`、`unit-crossprocess`(工具 `test/tools/spyReads.mjs`) |
 | 讀取失敗不回報為「查無」 | 已套 | R-READ-02 | `unit-readerror` |
 | 主鍵超過 lmdb 鍵長上限之讀取側未命中 | 已套 | R-READ-03 | `unit-writeerror` |
 | `close()` 後(含進行中)之操作 reject | 已套 | R-CLOSE-01 | `unit-closed` |
@@ -52,6 +54,9 @@
 - 已解(2026-11-20,第 557 項全族對齊輪,主控裁定): 資料複製階段之巢狀不可讀值與 `opt`/`option` 成員之存取器拋錯,已統一為固定詞彙(R-READABLE-01 規則 6、7);`selectByPk` 不可讀 pk 為 reject(A5).
 - 已解(2026-11-20,第 557 項第三輪 oro557c3,主控裁示): ① 過深之巢狀(引擎堆疊溢位 `RangeError`)轉 `invalid data: must be a readable value`(複製處之 catch 不分辨原因,`isDeepErr` 已移除);② 已關閉之實例收到不可讀之資料容器時 error 事件之 `data` 傳 `null`(可讀者維持輸入)、原型上 `id` 存取器之加固: 維持(全族口徑/接受).
 - 使用限制(R-PKOWN-01 已知限制 ③,2026-12-24 定,不改程式): 自有可列舉之 `id` 遮蔽唯讀或僅有 getter 之原型 `id` 者,整批拒為 `invalid data: must be a readable value`;原型之 `id` 有 setter 者,自有值遺失而視為未帶.一般物件與 JSON 來源之資料不會發生,README 載明請傳一般物件.
+- 待裁示(R-PKFIND-01 已知限制 ①): 存入 `toJSON` 所回傳者而其 `id` 與主鍵不同時(`insert`、`insertBulk` 之類別實例,及同時自有 `toJSON` 函數與 `constructor` 欄之物件),是否於寫入時拒絕.現況為照存,該列不能以列內之 `id` 查得.
+- 缺口(R-PKFIND-01 已知限制 ②): 長 64 以上且含 U+0001～U+0004 之主鍵,lmdb-js 3.5.12 走訪所得之鍵有誤,條件未限定 `id` 之 `delAll`(含無條件)刪不到該列;`delAll({ id })` 可刪.
+- 待裁示: 條件未限定 `id` 者仍同步讀取整表而佔用主執行緒(5,000 列約 7～16 毫秒);可行作法與代價見排程第 1625 項報告.
 - 使用限制(R-DELALL-01 已知限制 ①~③): `delAll` 呼叫後他人才新增或才改為符合條件之列不保證刪除;多個程序同時寫入者不保證;他方寫入而值為 `undefined` 之列於有條件時不刪.
 - 已解(2026-12-27,第 69 項,比較器): `save` 改以存入後讀回之內容比對(`isDeepStrictEqual`),`Map` 之鍵值互換與內層陣列之次序計為變更,自有鍵 `__wrapped__` 不再拋錯(R-SAMESTORED-01).
 - 限制(第 104 項,全族另案): 存取器於入口檢核期間改寫自有欄位者,只有更新既有列(未給 `merge: false`)之路徑於交易內再檢核,覆寫與插入不擋(R-ORMSTR-01 規則 4).
