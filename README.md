@@ -106,6 +106,29 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
 
+### Breaking changes (破壞性變更: invalid `opt`, `url`, `db` and `cl`)
+
+Applies to the release after 1.0.127. There is no transition period and no option for the old behavior.
+
+- **An invalid `opt.url`, `opt.db` or `opt.cl` makes the constructor throw**
+    - Before: a value that is not a string, or an empty string, was ignored and the default (`./_db`, `worm`, `test`) was used. The rows went to a place nobody had asked for, without any message.
+    - Now: the constructor throws `invalid opt.<name>: must be a non-empty string` before any folder is created. `undefined` and `null` still mean "not given" and use the default.
+    - Affected: code that passes a number, a `URL` object or an array, or an empty string, for example from an environment variable that is set but empty.
+    - What to do: pass a string, or leave the option out to use the default. Rows written before with an invalid value are in the default folder.
+- **An `opt` that is not an object makes the constructor throw**
+    - Before: it was ignored and every default was used.
+    - Now: the constructor throws `invalid opt: must be an object`. `undefined` and `null` still use every default.
+    - Affected: calls such as `WOrmLmdb('./_db')`, and an array, a function, a `Map` or a `Date`. Class instances and objects without a prototype are accepted as before.
+    - What to do: pass `{ url, db, cl }`.
+- **A segment of `opt.url`, `opt.db` or `opt.cl` that ends with a dot makes the constructor throw**
+    - Before: such a name (`k.`, `a./b`) was accepted. On Windows it led to the same place as the name without the dot, or LMDB could not open the folder.
+    - Now: the constructor throws `invalid opt.<name>: must not end with a dot` on every platform. The segments `.` and `..` are accepted as before.
+    - What to do: use a name that does not end with a dot. On Windows, rows written under `k.` are in `k`; if `<url>/<db>/k` is a file and not a folder, move it to `<url>/<db>/<new name>/data.mdb`. On other platforms, rename the folder first.
+- **`save` rejects when the value of `option.autoInsert` or `option.merge` cannot be read**
+    - Before: such a value, for example a revoked `Proxy`, was treated as not given.
+    - Now: the call rejects with `invalid option.<name>: must be a readable value`, one `error` event is emitted, and nothing is written. Other values that are not booleans are still ignored.
+    - What to do: nothing, unless your code passes such a value.
+
 ### Breaking changes (破壞性變更: rows that do not keep their `id`)
 
 Applies to the release after 1.0.126. There is no transition period and no option for the old behavior.
@@ -274,7 +297,7 @@ A JavaScript string may hold a lone surrogate (half of a surrogate pair, e.g. `'
 
 - **Primary key** (`id`): no lone surrogate and no NUL character (U+0000), the same standard as `find`. This applies whatever `autoGenPk` is.
 - **Written data** (`insert`, `insertBulk`, `save`): no lone surrogate in any string value or field name, including nested objects, array elements, `Map`/`Set` entries, and the text of `Error`/`RegExp` values. A NUL character inside a value or a field name is not refused by this rule.
-- **`opt.url`, `opt.db`, `opt.cl`**: a lone surrogate makes the constructor throw `invalid opt.<name>: string contains lone surrogate` (the path would be rewritten by the file system, so two different names would share one data folder).
+- **`opt.url`, `opt.db`, `opt.cl`**: a lone surrogate makes the constructor throw `invalid opt.<name>: string contains lone surrogate` (the path would be rewritten by the file system, so two different names would share one data folder). The other checks of these three are under "Options that decide where the rows are stored".
 - U+FFFD itself and valid surrogate pairs (emoji, CJK Extension B and above) are well-formed and accepted as before.
 
 How a refusal is reported (the same shape as the existing "invalid primary key" cases; the message uses a fixed vocabulary and never echoes the value):
@@ -320,7 +343,7 @@ await wo.save({ id: 'u1', name: 'peter' }, { merge: false })
 
 - The record that ends up stored is exactly the row you passed, without the fields whose value is `undefined`, as encoded by LMDB (the fidelity is the same as for `insert` and the default `save`: for example a `Set` reads back as an array, and the own keys `__proto__` and `__proto_` collapse into one). Keys of the old record that the row does not have are gone.
 - The overwrite is a single `put` inside the same LMDB write transaction that `save` already uses; there is no delete step. There is therefore no window in which the record is missing, a concurrent reader sees either the old or the new whole record, and if the write fails (for example the value cannot be serialized) the transaction is aborted and the old record is still there. Do not emulate this with `del` followed by `insert`: that is two writes, and a failure or a concurrent `insert` in between loses or replaces data.
-- `merge` takes effect only when it is exactly `false`. Omitted, `true` or any other value keeps the default, because an overwrite discards the fields that the row does not give.
+- `merge` takes effect only when it is exactly `false`. Omitted, `true` or any other value keeps the default, because an overwrite discards the fields that the row does not give. A value that cannot be read is refused, see "Input that throws when it is read".
 - `autoInsert` works the same way: when the id does not exist, `autoInsert: true` (default) inserts the row, `autoInsert: false` writes nothing and the result is `{ n: 0, nInserted: 0, nModified: 0, ok: 1 }`. Like `merge`, it takes effect only when it is exactly `false`; any other value means the default `true`. `autoInsert` has no effect on a record that already exists.
 - With or without `merge: false`, only the own enumerable fields of the row are compared and stored. Fields on its prototype (for example those of a class) are not.
 - Result shape, ordering, per-row failure (`ok: 0` with `err`, without rejecting), batch-level errors and events (`insert` for an inserted row, then one `change` with mode `save`, `error` per failed row) are the same as the default `save`.
@@ -491,15 +514,37 @@ These other values do not read back as they were given:
 
 A `BigInt` outside 64 bits and a `Symbol` are refused.
 
+### Options that decide where the rows are stored (儲存位置之設定)
+
+`opt.url`, `opt.db` and `opt.cl` name the folder of the table, `<url>/<db>/<cl>`. An invalid value is refused instead of being replaced by the default, so rows never go to a folder that was not asked for. The constructor throws synchronously, before it creates any folder, and the message never contains the value:
+
+| Given | Result |
+|---|---|
+| `opt` is `undefined` or `null` | every default is used |
+| `opt` is not an object (a string, a number, a function, an array, a `Map`, a `Date`) | throws `invalid opt: must be an object` |
+| `url`, `db` or `cl` is `undefined` or `null` | the default: `./_db`, `worm`, `test` |
+| `url`, `db` or `cl` is not a string, or is an empty string | throws `invalid opt.<name>: must be a non-empty string` |
+| `url`, `db` or `cl` contains a lone surrogate | throws `invalid opt.<name>: string contains lone surrogate` |
+| a segment of `url`, `db` or `cl` (split at `/` and `\`) ends with a dot, such as `k.` or `a./b` | throws `invalid opt.<name>: must not end with a dot` |
+
+A string of spaces, and the segments `.` and `..`, are accepted as given. Each option is read once.
+
+A name that ends with a dot is refused on every platform: Windows drops the dot, so `k` and `k.` are the same folder and two tables would be written into one. Names that differ only in letter case (`k` and `K`) are not checked: on a file system that ignores case, such as that of Windows, they are the same folder.
+
+### When the input is copied (輸入之複製時點)
+
+The data and options of `insert`, `insertBulk`, `save` and `del`, and the condition of `select` and `delAll`, are read and copied during the call, before the promise is returned. Once the call has returned you can change or reuse the objects you passed, a `Buffer` included. Each call that has not finished holds its own copy: 100 calls of `save` with a 1 MB `Buffer` each, made without waiting, take about 100 MB. `await` each call when you write a lot.
+
 ### Input that throws when it is read (讀取即拋錯之輸入)
 
 Some values throw as soon as they are read: a revoked `Proxy`, an object whose `Symbol.toStringTag` getter throws, a `Proxy` whose `ownKeys` trap throws, an array whose element `[0]` is a throwing accessor. The type checks of `wsemi` answer `false` for them without throwing, so a value that merely has the wrong type and a value that cannot be read used to look the same and were silently treated as "invalid input" or replaced by the default. After a check says "no", this package now asks `chkReadable` of `wsemi` which of the two it is (the probe runs only after the check returned `false`, so valid input is not read an extra time):
 
 | Where | Wrong type but readable (unchanged) | Cannot be read (new) |
 |---|---|---|
-| `new WOrmLmdb(opt)`: `opt.url`, `opt.db`, `opt.cl`, `opt.useCache`, `opt.autoGenPk`, and `opt` itself | ignored, the default is used | the constructor throws `invalid opt.<name>: must be a readable value` (`invalid opt: ...` for `opt` itself) before anything is opened or created |
+| `new WOrmLmdb(opt)`: `opt.useCache`, `opt.autoGenPk` | ignored, the default is used | the constructor throws `invalid opt.<name>: must be a readable value` before anything is opened or created |
+| `new WOrmLmdb(opt)`: `opt.url`, `opt.db`, `opt.cl`, and `opt` itself | the constructor throws, see "Options that decide where the rows are stored" | the same as above (`invalid opt: ...` for `opt` itself) |
 | `insert`, `insertBulk`, `save`, `del`: `data` | `insert`/`insertBulk` resolve `{ n: 0, nInserted: 0, ok: 1 }` (`insert` with `returnList: true` resolves `[]`), `save`/`del` resolve `[]` | the call rejects with `invalid data: must be a readable value`, one `error` event, nothing written |
-| `insert`: `option.returnList`; `save`: `option`; `backup`: `option.compact` | a non-boolean is ignored, the default is used | the call rejects with `invalid option: must be a readable value` or `invalid option.<name>: must be a readable value`, one `error` event |
+| `insert`: `option.returnList`; `save`: `option`, `option.autoInsert`, `option.merge`; `backup`: `option.compact` | a non-boolean is ignored, the default is used | the call rejects with `invalid option: must be a readable value` or `invalid option.<name>: must be a readable value`, one `error` event |
 | `selectByPk(pk)` | `null` | the call rejects with `invalid pk: must be a readable value`, one `error` event |
 
 The `error` event of every rejection made at the entrance (before anything is read for writing) carries `null` as `data`: the unreadable value is not handed to your subscribers. This includes a call on an instance that was already closed with a data container that cannot be read (that call still rejects with the closed message; with readable data the `error` event keeps the input as `data`). `select(find)` and `delAll(find)` already refuse such a condition with `invalid find: ...` (unchanged).
@@ -525,7 +570,7 @@ npm i w-orm-lmdb
 
 ## 用法
 
-以下於本機建立 `./_db` 資料夾,免任何前置服務。實例之方法為 `select(find)`、`selectByPk(pk)`、`insert(data, option)`、`insertBulk(data)`、`save(data, option)`、`del(data)`、`delAll(find)`、`backup(fpTar, { compact })`、`close()`,並發出 `change`、`error` 事件。
+以下於本機建立 `./_db` 資料夾,免任何前置服務。`url`、`db`、`cl` 未給時用預設 `./_db`、`worm`、`test`;給了而不是有內容之字串者,建構時拋錯。實例之方法為 `select(find)`、`selectByPk(pk)`、`insert(data, option)`、`insertBulk(data)`、`save(data, option)`、`del(data)`、`delAll(find)`、`backup(fpTar, { compact })`、`close()`,並發出 `change`、`error` 事件。
 
 ```js
 import WOrm from 'w-orm-lmdb'

@@ -17,7 +17,7 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 
 ## 列處理函數
 
-`src/cloneRows.mjs`、`src/hasRows.mjs`、`src/dropUndefined.mjs` 於 w-orm-lowdb、w-orm-level、w-orm-lmdb 檔名與內容相同,改其一須各套件同步;`src/viewsToBytes.mjs` 只有本套件需要.wsemi 尚無等價之函數.
+`src/cloneRows.mjs`、`src/hasRows.mjs`、`src/dropUndefined.mjs`(另 `src/chkStoreOpt.mjs`,R-STOREOPT-01)於 w-orm-lowdb、w-orm-level、w-orm-lmdb 檔名與內容相同,改其一須各套件同步;`src/viewsToBytes.mjs` 只有本套件需要.wsemi 尚無等價之函數.
 
 | 函數 | 行為 |
 |---|---|
@@ -144,6 +144,6 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 ## 已知限制
 
 1. 編碼器自行改變之值不在本規則:值為函數之欄存成值為 `undefined` 之鍵;帶 `toJSON` 之類別實例存其回傳值,回傳值內之 `undefined` 仍存入;`Set`、`RegExp`、`Error` 讀回為陣列.同值再存不計為變更(R-SAMESTORED-01).
-2. `option` 可讀而 `option.autoInsert`、`option.merge` 之值本身不可讀(如已撤銷之 `Proxy`)者,不論有無數據皆視為非 `false` 而不拒絕(R-READABLE-01).既有行為;w-orm-lowdb、w-orm-level 亦不拒絕,w-orm-mongodb 拒絕.
+2. (已解,2026-12-27)`option.autoInsert`、`option.merge` 之值本身不可讀(如已撤銷之 `Proxy`)者,不論有無數據皆整批拒絕(R-READABLE-01 規則 1);w-orm-lowdb、w-orm-level、w-orm-mongodb 同.
 3. `data` 為 `Array` 之子類別實例者,事件所收之 `data` 為一般陣列(修改前 `autoGenPk` 為 `false` 時為該子類別);結果與儲存內容不變.
 4. 物件欄之鍵序不計為內容:只有鍵序不同者不寫入,庫內保留原鍵序.

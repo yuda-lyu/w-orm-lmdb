@@ -313,7 +313,7 @@ err     字串
 UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開後只剩一半）改寫為 U+FFFD，使不同主鍵寫成同一鍵、文件鍵名撞鍵、寫入值與讀回值不同。規則全文見主控規格 `opensrcOper/dspec/w-orm系列條件語法支援盤點.md`〈一之三〉9.，摘要：
 
 - **範圍與規則**：主鍵（孤立代理或 NUL 皆拒）；寫入資料之字串值與鍵名，含巢狀物件、陣列元素及 `chkOrmData` 走訪之 Map／Set 等（孤立代理拒，值之 NUL 不拒）；儲存位址名稱 `opt.url`、`opt.db`、`opt.cl` 及路徑承載者（孤立代理 → 建構時 throw）。U+FFFD 本身與正常代理對（emoji、CJK 擴充 B 區以後之字）照常接受。能保真之後端（lowdb、level、mssql）亦一律拒收（系列一致）。
-- **處置**：同 T6 末段（`insert`／`insertBulk` 整批 `reject`、`save`／`del` 該筆 `ok: 0`、`selectByPk` 回 `null`）；檢核作用於呼叫當下之複本且只用該複本，先於 `isClosed` 以外之任何讀取、連線、寫入、刪除。
+- **處置**：同 T6 末段（`insert`／`insertBulk` 整批 `reject`、`save`／`del` 該筆 `ok: 0`、`selectByPk` 回 `null`）；檢核作用於呼叫當下之複本且只用該複本，先於 `isClosed` 以外之任何讀取、連線、寫入、刪除。操作經佇列依序執行者，複本於進入佇列之前取得，不得等到輪到時才讀取：否則呼叫端於等候期間改動原物件者，存入改動後之內容（2026-12-27 補明）。
 - **訊息**：固定詞彙、不回顯值：`invalid id: <原因> at [data[<k>].id]`、`invalid data: <原因> at [data[<k>].<path>]`、`invalid opt.<名>: <原因>`；原因為 `not a string`、`string is empty`、`string contains NUL`、`string contains lone surrogate`。
 - **單一擁有者**：wsemi（1.9.24 起）之 `chkOrmStr`、`chkOrmData`；契約案例表 `wsemi/src/_cvOrmStrCases.mjs`，各套件測試逐案對公開 API 執行（建議檔名 `unit-wellformed.test.mjs` 或 `api-wellformed.test.mjs`）。
 - **設計（只文件化）**：w-orm-reladb 之 mssql 方言與 w-orm-mdb（Jet）之字串相等由資料庫排序規則決定，良構字串亦可能相等（`'a'`、`'a'+emoji`、`'a'+U+FFFD`），與 T11.4 之大小寫差異同族；精確比對須以二進位排序規則建表。
@@ -326,6 +326,32 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 - **不合者**：無法解碼（孤立之 `%`）者一律拒絕，於建構時拋錯，或屬每次操作才建立連線者以整批性錯誤 `reject`；訊息為固定詞彙，不回顯值。
 - **遮罩**：診斷輸出、`reject` 與 `error` 事件內，編碼前與解碼後兩種形式皆不得出現。
 - 帳密只含英數與 `-`、`_`、`.`、`~` 者，編碼前後相同，不受影響。
+
+### T14 儲存位置與連線目標之設定（2026-12-27）
+
+- **範圍**：建構之 `opt` 本身，與決定資料寫到哪裡之鍵：`opt.url`、`opt.db`、`opt.cl`，以及 w-orm-reladb、w-orm-mdb 之 `opt.storage`、`opt.fdModels`。其他鍵（`useCache`、`autoGenPk`、`logDetail`、`funLog` 等）不適用：可讀而型別不符者忽略並用預設。
+- **未給**：`undefined`、`null` 為未給，取該套件之預設。
+- **無效**：`opt` 給了而不是物件，或上列之鍵給了而不是有內容之字串者，一律拒絕，**不得改用預設**——改用預設時，資料寫進沒有人指定之位置而沒有任何提示。只有空白之字串為有內容，照收。
+- **處置**：建構時同步拋 `Error`，先於任何連線、建立檔案或資料夾、開啟資料庫。
+- **訊息**：固定詞彙，不回顯輸入值。
+
+| 情形 | 訊息 |
+|---|---|
+| `opt` 給了而不是物件 | `invalid opt: must be an object` |
+| 鍵給了而不是有內容之字串 | `invalid opt.<鍵>: must be a non-empty string` |
+| `opt` 或鍵之值不可讀，或讀取時拋錯 | `invalid opt: must be a readable value`、`invalid opt.<鍵>: must be a readable value` |
+| 鍵之值含孤立代理字元 | 依 T12 |
+| 組成路徑之名稱，任一段以點結尾 | `invalid opt.<鍵>: must not end with a dot` |
+| 組成儲存鍵之名稱含分隔字元（冒號） | `invalid opt.<鍵>: must not contain a colon` |
+
+- **物件之判定**：一般物件、類別實例、無原型物件、模組命名空間皆收，繼承之鍵照讀；字串、數值、函數、陣列與 `Map`、`Date`、包裝物件等內建型別不收。
+- **每鍵只讀一次**：一次建構內，檢核之值即使用之值。
+- **不同之名稱不得落到同一處**（2026-12-27 修正輪）：兩個不同之名稱會指到同一份資料者，一律拒絕，不得由後開者讀寫到先開者之資料。各平台之判定相同，不因執行之平台而異。
+  - **組成路徑之名稱**：以 `/` 與 `\` 分段，任一段以點結尾者拒絕（Windows 去除該點，`k.` 與 `k` 為同一處）；段落為 `.`、`..` 者為有效路徑，照收；開頭之磁碟代號不計入分段，`C:./k` 照收。結尾為空白者於 Node 為另一處，照收。
+  - **組成儲存鍵之名稱**：以分隔字元將數個名稱組成一個儲存鍵者（w-orm-lowdb 之 `<db>:<cl>`），各名稱不得含該字元，否則 `a:b` 配 `c` 與 `a` 配 `b:c` 為同一鍵。
+  - **不檢**：只有大小寫不同之名稱，於不分大小寫之檔案系統（Windows、macOS 之預設）為同一處；是否相同取決於檔案系統而不取決於名稱，由各套件 README 載明。
+- **共用實作**：w-orm-lmdb、w-orm-level、w-orm-lowdb 之 `src/chkStoreOpt.mjs` 與測試案例表 `test/tools/storeOptCases.mjs` 為同一份，改其一須各套件同步。
+- **現況**：w-orm-lmdb、w-orm-level、w-orm-lowdb 已套；w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb 待乙輪。
 
 ---
 
@@ -470,7 +496,7 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 - **值為 `undefined` 之欄視為未給**（2026-12-26 增訂）：保留原值，不參與「內容相同」之比對，不得寫成 `null`，亦不得存入值為 `undefined` 之鍵；整筆覆寫之選項（如 w-orm-lmdb 之 `option.merge` 為 `false`）下同，即結果沒有該欄。故主鍵以外之欄皆為 `undefined`，或其餘欄皆與現值相同者，`nModified` 為 `0`。
 - **給了之欄整個取代**（2026-12-26 增訂，使用者裁示）：欄之值視為整體，不分純量、陣列、物件，以待寫入者取代現值，不往內合併；未給之欄（含值為 `undefined` 者）保留現值。各後端皆同。
 - **「內容相同」以存入後之內容比對**（2026-12-26 增訂）：經後端儲存格式會改變之值（如以 JSON 儲存者之 `Date`、`NaN`、`Map`，以 msgpack 儲存者之 `Set`、類別實例、負零），以改變後者比對，同值再存 `nModified` 為 `0`。陣列之次序、`Map` 之鍵與值皆為內容，物件之鍵序不是。lowdb、level、lmdb 之比對用 `util.isDeepStrictEqual`，不得用 lodash 之 `isEqual`（不分 `Map` 之鍵值互換，遇自有鍵 `__wrapped__` 拋錯；2026-12-27）。
-- **`option.autoInsert` 僅嚴格之 `false` 才不插入**（2026-12-26 增訂）：未給、或給了而非布林者取預設 `true`。
+- **`option.autoInsert` 僅嚴格之 `false` 才不插入**（2026-12-26 增訂）：未給、或給了而非布林者取預設 `true`。值本身不可讀者（如已撤銷之 `Proxy`）整批 `reject`，訊息為 `invalid option.autoInsert: must be a readable value`（2026-12-27 增訂）。
 - **同一批內同一主鍵出現多次者，依輸入次序套用，以最後一筆為準**（2026-12-26 增訂）：各筆依次合併，較後者未給之欄保留較前者所寫之值。此與 `insert` 之同批重複主鍵（僅首筆寫入）不同。本項只規定最終內容；較後一筆與較前者寫入後之內容相同時，`nModified` 得為 `0`（略過）或 `1`（仍送出寫入），各套件於其節載明。
 - 須符合 T7 之原子性要求。
 - 輸入無效見 T5。
@@ -577,6 +603,8 @@ delAll(find)        → { n, nDeleted, ok }
 
 15. **條件白名單案例表通過**（T11，2026-10-17 增訂）：`select`、`delAll` 於已關閉判定之後、任何讀取之前呼叫 wsemi 之 `cvOrmFind` 並只使用其回傳之複本（有序列化佇列者置於佇列之外），白名單外一律整批 `reject`；測試逐案執行 wsemi 之契約案例表（T11.5）且全綠，修前紅之案數與審計矩陣相符；`delAll` 之 JSDoc 載明使用須知；README 有「條件（find）白名單」與「破壞性變更」兩節。
 
+16. **決定儲存位置之設定依 T14**（2026-12-27 增訂）：`opt` 不是物件、位置之鍵不是有內容之字串者，建構時同步拋錯且未建立任何檔案或資料夾、未連線；`undefined`、`null` 取預設；測試涵蓋每個鍵之未給、無效、不可讀三類，並斷言預設位置未被建立。會與另一名稱落到同一處之名稱（以點結尾之路徑段落、含分隔字元之儲存鍵名稱）同樣拋錯且不建立任何檔案或資料夾，`.`、`..` 之段落照收。
+
 ---
 
 ## 各套件符合狀態
@@ -588,6 +616,8 @@ delAll(find)        → { n, nDeleted, ok }
 已符合 T1–T10 與七函數全部規格（2026-10-12 修正讀取可見性、讀取錯誤、關閉進行中、`delAll` 與事件之缺陷後；2026-10-14 修正寫入之整批性錯誤之部分寫入與關閉後崩潰後）；已知限制見本段末。
 
 **2026-12-26 增訂之五項：皆符合**（晚於 1.0.123；Windows 11、Node 26 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給，不存入該鍵，陣列內者存為 `null`；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用。
+
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.127）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者，與三鍵之任一段以點結尾者，於 `open()` 之前拋錯，不建立任何資料夾。`save` 之 `option.autoInsert`、`option.merge` 之值不可讀者整批 `reject`。
 
 **二進位值：已實作**（2026-12-26，晚於 1.0.123）。型別陣列、`DataView`、`ArrayBuffer` 與 `SharedArrayBuffer` 以位元組存入，讀回為 `Buffer`，不論深度；`Blob`（含 `File`）之內容只能非同步取得，`insert`、`insertBulk`、`save` 任一筆含之者（不論深度）整批 `reject`（`can not <函數名> by data[k] which contains a Blob`）且不寫入任何一筆（`SharedArrayBuffer` 與 `Blob` 二項晚於 1.0.124；修正前不報錯而讀回空物件）。
 
@@ -711,9 +741,13 @@ GridFS 之寫入係先寫 chunks 再寫 files 文件，故違反唯一索引時 
 - 空批之選項檢核（T5）：符合。`save` 之 `option`、`option.autoInsert` 讀取即拋錯者於空批同樣 `reject`。
 - `save` 同批同主鍵：符合。依輸入次序逐一送出；較後一筆與較前者寫入後之內容相同時 `nModified` 為 `0`。
 
-**二進位值：已實作**（2026-12-26，晚於 1.0.109）。第一層欄位值為 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者以所指範圍之位元組送出，`BYTEA` 欄讀回為 `Buffer`；JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。第一層欄位值為 `Blob`（含 `File`）者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k]]`）；自帶 `toJSON` 或 `toPostgres` 者以其回傳值存入。
+**二進位值：已實作**（2026-12-26，晚於 1.0.109）。第一層欄位值為 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者以所指範圍之位元組送出，`BYTEA` 欄讀回為 `Buffer`；JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。第一層欄位值為 `Blob`（含 `File`）者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k].<欄>]`）；自帶 `toJSON` 或 `toPostgres` 者以其回傳值存入。
 
-**數值等欄之位元組值、`BYTEA` 欄之陣列：已實作**（2026-12-27，晚於 1.0.110）。數值、日期、時間、布林欄（含以其為基底之 domain）收到位元組值者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: bytes can not be stored at [data[k]]`）；`BYTEA` 欄收到陣列者亦同（`invalid data: an array can not be stored at [data[k]]`）。有陣列或位元組值之 `insert`、`insertBulk` 於同一連線多查一句欄位型別，須有該表之 `SELECT` 權限。`TEXT` 等文字欄之位元組值為其 UTF-8 文字，`UUID` 欄之 16 個位元組為該識別碼，不合者由 PostgreSQL 拒絕，皆不變。修正前之實測症狀：驅動以二進位格式送出，長度恰合者靜默存成他值（`Buffer.from('1234')` 於 `INTEGER` 欄為 825373492）。
+**數值等欄之位元組值、`BYTEA` 欄之陣列：已實作**（2026-12-27，晚於 1.0.110）。數值、日期、時間、布林欄（含以其為基底之 domain）收到位元組值者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: bytes can not be stored at [data[k].<欄>]`）；`BYTEA` 欄收到陣列者亦同（`invalid data: an array can not be stored at [data[k].<欄>]`）。有陣列或位元組值之 `insert`、`insertBulk` 於同一連線多查一句欄位型別，須有該表之 `SELECT` 權限。`TEXT` 等文字欄之位元組值為其 UTF-8 文字，`UUID` 欄之 16 個位元組為該識別碼，不合者由 PostgreSQL 拒絕，皆不變。修正前之實測症狀：驅動以二進位格式送出，長度恰合者靜默存成他值（`Buffer.from('1234')` 於 `INTEGER` 欄為 825373492）。
+
+**訊息指明欄位、過長之欄名：已實作**（2026-12-27，晚於 1.0.110）。上列 `Blob`、位元組值、陣列三種訊息皆指明欄位。資料之欄名逾 63 位元組（UTF-8）者為錯誤：`insert`、`insertBulk` 整批 `reject`，`save` 為該筆 `ok: 0`（給 `autoInsert: false` 者整批 `reject`），訊息為 `invalid data key: column name is too long (> 63 bytes) at [data[k].<invalid key>]`；此前由伺服器截短，可能寫入他欄。自帶 `toPostgres` 之物件照使用端所給送出，不檢核其內容。欄位型別於送出寫入語句之前查得，寫入期間不得由他處變更欄位型別，否則依舊型別判定。
+
+**所給之資料與事件所帶之列皆為獨立之複本**（2026-12-27，晚於 1.0.110）：呼叫端所給之資料於呼叫當下複製，寫入途中發出之事件所帶之列為獨立之複本，兩者皆含 `Buffer`、型別陣列等之內容；呼叫端或監聽函數改動其內容，不影響存入者。須以打包後之產物驗證，不可只驗原始碼：打包後 lodash 之 `cloneDeep` 複製 `Buffer` 時與原值共用記憶體，直接使用原始碼則否。
 
 **JSON、JSONB 欄收到陣列：已實作**（2026-12-26，晚於 1.0.109；此前 `[]` 靜默存成 `{}`，其餘陣列遭拒）。第一層欄位值為陣列而該欄型別為 `json`、`jsonb` 者以 JSON 存入，其他型別（如 `INTEGER[]`）仍存為 PostgreSQL 陣列。欄位型別於 `save` 取自預讀結果；`insert`、`insertBulk` 只在有陣列值時於同一連線多送一句查詢，須具該表之 `SELECT` 權限。
 
@@ -774,6 +808,10 @@ PostgreSQL 之協定以 int16 記綁定參數個數，上限為 65535，故單�
 **二進位值：已實作**（2026-12-26，晚於 1.1.104；此前存成其文字而不報錯）。`BLOB` 欄收到型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者，`insert`、`insertBulk`、`save` 皆存入所指範圍之位元組（含長度 0，mssql 亦同），讀回為 `Buffer`；欄有 setter 者，setter 收到呼叫端所給之值。非 `BLOB` 欄不轉換，JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。會存入資料庫之 `Blob`（含 `File`），`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k].<欄>]`）；`VIRTUAL` 欄、非 model 之鍵、由 setter 轉為他值者，以及 JSON 欄而自帶 `toJSON` 者不在此限。
 
 **不可存入位元組值之欄、二進位欄之 `null`：已實作**（2026-12-27，晚於 1.1.105）。文字、數值、日期、布林欄實際存入之值（經 setter 與 hook 之後）為 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: bytes can not be stored at [data[k].<欄>]`）；`DATE`、`DATEONLY` 欄以所給之值判定。`BOOLEAN` 欄之單一位元組 0、1 之 `Buffer` 仍存為布林；`VIRTUAL` 欄、非 model 之鍵不在此限。model 內以字串所寫之型別依型別名歸類，認不出者（如 `BIT`、`XML`）不檢核。mssql 之二進位欄給 `null` 者存為 `NULL`（此前由伺服器拒絕），`insertBulk` 之字串與數字陣列存入與 `insert` 相同之位元組。修正前之實測症狀：mssql 之 `NVARCHAR` 欄以 UTF-16 解讀位元組、`UNIQUEIDENTIFIER` 欄成為他識別碼，sqlite 之文字欄存成 BLOB 值，皆不報錯；sqlite 之 `UUID`、`ENUM`、`TIME`、`BOOLEAN` 欄收到 `DataView` 時整個行程中止。
+
+**不可存入位元組值之判定範圍與時點**（2026-12-27 修正輪，晚於 1.1.105）。以本次寫出之各欄實際存入之值判定，`save` 更新既有列時不含未給之欄之預設值。一般於產生寫入語句時判定；由所給之值即可確定者於寫入之前判定：`DATE`、`DATEONLY` 欄、沒有 setter 之 `BOOLEAN` 欄，以及沒有 setter 亦沒有可改寫存入值之 hook 之 model 之各欄。`BOOLEAN` 欄只有內容為 0 或 1 之單一位元組 `Buffer` 可存入，其餘（含 `02`）一律為錯誤。以字串所寫之型別，屬文字、數值、日期、布林四類者不可存入，含 SQLite 官方文件所列此四類之型別名全數與 `CITEXT`、`ENUM`、`SET`。只及於本次呼叫之 model；hook 把所得 options 轉交他 model 之寫入者不判定。`insertBulk` 之訊息之索引為輸入陣列之索引，同批主鍵重複、hook 改變主鍵或次序、開啟批次驗證者亦同；hook 同時換掉該值、主鍵與次序而無從對應者，為該列於語句內之位置。`STRING.BINARY` 欄之數字陣列於四種寫入皆存為每個數字一個位元組。
+
+**所給之資料與事件所帶之列皆為獨立之複本**（2026-12-27，晚於 1.1.105）：呼叫端所給之資料於呼叫當下複製，寫入途中發出之事件所帶之列為獨立之複本，兩者皆含 `Buffer`、型別陣列等之內容；呼叫端或監聽函數改動其內容，不影響存入者。須以打包後之產物驗證，不可只驗原始碼：打包後 lodash 之 `cloneDeep` 複製 `Buffer` 時與原值共用記憶體，直接使用原始碼則否。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值——為 UUIDv7 格式之 36 碼字串，具單調遞增性，主鍵接近順序遞增可減少 B-tree 索引之頁面分裂；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。
 
@@ -932,7 +970,11 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 
 **2026-12-26 增訂之五項：皆符合**（晚於 1.0.114；Windows 11、Node 26 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用（改用前本套件僅發出 `change` 而未發 `error`，故該語義尚未致災，惟依規格補齊 `error` 事件後即會使未註冊監聽之呼叫端行為分歧）。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.116）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者，`opt.url` 之任一段以點結尾者，與 `opt.db`、`opt.cl` 含冒號者，於建立任何檔案之前拋錯；既有檔案內之鍵不變。`save` 之 `option.autoInsert` 之值不可讀者整批 `reject`。
+
+**輸入於呼叫當下複製（T12）：已套**（2026-12-27，晚於 1.0.116；此前資料與選項於輪到該次操作時才讀取，等候期間呼叫端改動原物件者，存入改動後之內容）。`insert`、`insertBulk`、`save`、`del` 之資料與選項、`select` 與 `delAll` 之條件於呼叫當下讀取並複製，檢核與寫入用同一份複本；資料與選項不可讀者之 `reject` 與 `error` 事件仍於輪到該次操作時發出，條件不合者則於呼叫當下發出，次序與次數皆不變。不複製而沿用原物件者：`Error`、`URL`、`URLSearchParams` 與帶自訂 `Symbol.toStringTag` 之物件，呼叫後改動其內容者仍會存入改動後之內容，README 已載明。
+
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用（改用前本套件僅發出 `change` 而未發 `error`，故該語義尚未致災，惟依規格補齊 `error` 事件後即會使未註冊監聽之呼叫端行為分歧）。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值（2026-12-27，晚於 1.0.116）。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
 
 逐筆之 `error` 事件係於**整批寫檔成功之後**依輸入順序發出，而非於逐筆處理當下：本套件之逐筆結果須待整檔寫回成功方為定案，寫檔失敗者整批 `reject` 而不回傳逐筆結果，故此順序方符合 T10.1 第 4 項「須於結果定案之後發出」，且逐筆 `error` 仍恆早於整批 `change`。
 
@@ -974,7 +1016,11 @@ T8 已完成：README 已宣告兩範圍之適用情形。**單一行程內併�
 
 **2026-12-26 增訂之五項：皆符合**（晚於 1.0.112；Windows 11、Node 26 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。改版前本套件僅發出 `change` 而完全未發 `error`。
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.114）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者，與三鍵之任一段以點結尾者，於開啟資料庫之前拋錯，不建立任何資料夾。`save` 之 `option.autoInsert` 之值不可讀者整批 `reject`。
+
+**輸入於呼叫當下複製（T12）：已套**（2026-12-27，晚於 1.0.114；此前資料與選項於輪到該次操作時才讀取，等候期間呼叫端改動原物件者，存入改動後之內容）。`insert`、`insertBulk`、`save`、`del` 之資料與選項、`select` 與 `delAll` 之條件於呼叫當下讀取並複製，檢核與寫入用同一份複本；資料與選項不可讀者之 `reject` 與 `error` 事件仍於輪到該次操作時發出，條件不合者則於呼叫當下發出，次序與次數皆不變。不複製而沿用原物件者：`Error`、`URL`、`URLSearchParams` 與帶自訂 `Symbol.toStringTag` 之物件，呼叫後改動其內容者仍會存入改動後之內容，README 已載明。
+
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值（2026-12-27，晚於 1.0.114）。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。改版前本套件僅發出 `change` 而完全未發 `error`。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值（UUIDv7 格式之 36 碼字串，其單調遞增之特性令主鍵接近順序遞增，於 LevelDB 之有序鍵空間下寫入局部性較佳）；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。**不採 T6 之例外**：主鍵欄位固定為 `id`、無業務語義、型別固定為字串，例外之兩種情形皆不成立。改版前係以 `genID()` 補值且無此設定。
 

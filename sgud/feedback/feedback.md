@@ -46,3 +46,6 @@
 | 2026-12-27 | 自有套件 | w-orm-lmdb(`insert`、`insertBulk`、`save`) | #40 存入 `toJSON` 所回傳者而其 `id` 與主鍵不同時,列內之 `id` 與鍵不同: `selectByPk`、`del` 與以 `id` 為條件之查詢皆不能以該 `id` 找到.建議於寫入時整批拒絕(同 `Blob` 之處置),或以主鍵覆寫存入內容之 `id`;屬寫入結果之改變,待裁示 | 帳本 R-PKFIND-01〈已知限制〉①;`test/unit-find-bypk.test.mjs` 之 limitation 各案 |
 | 2026-12-27 | 自有套件 | w-orm-lmdb(`delAll`) | #41 長 64 以上且含 U+0001～U+0004 之主鍵,lmdb-js 3.5.12 之 `getRange` 還原之鍵有誤,條件未限定 `id` 之 `delAll`(含無條件)回 `n: 0` 而列仍在.建議交易內以「列內 `id` 之鍵存在且內容相同」為後備,或於寫入時拒絕此種主鍵;待裁示 | 帳本 R-PKFIND-01〈已知限制〉②;558 組主鍵實測 |
 | 2026-12-27 | 自有套件 | w-orm-level(`select`) | #42 條件為 `{ id: 字串 }` 時同樣走訪整表再過濾(讀碼所得,未量測).本套件改以主鍵取列後,5,000 列由約 11 ms 降為 0.03 ms 以內,可評估比照;須一併處理取列次序、重複主鍵、讀回 `id` 與鍵不同之舊列 | w-orm-level `src/WOrmLevel.mjs:746`、`:784`;帳本 R-PKFIND-01 |
+| 2026-12-27 | 自有套件 | wsemi 或 w-orm 共用層(共用函數候選) | `src/chkStoreOpt.mjs`(`chkOpt`、`getLoc`)於 w-orm-lmdb、w-orm-level、w-orm-lowdb 為同一份,另四個 w-orm 套件套用統一規格 T14 時亦需要;連同 `cloneRows`、`hasRows`、`dropUndefined` 評估抽至 wsemi | 帳本 R-STOREOPT-01;統一規格 T14 |
+| 2026-12-27 | 自有套件 | w-orm-lmdb、w-orm-level | Windows 上名稱結尾為點者(`k` 與 `k.`)落到同一資料夾,兩個實例共用同一份資料而沒有提示.已裁示並處置(oa1681b): 任一段以點結尾者建構時拒絕 | 帳本 R-STOREOPT-01 規則 7 |
+| 2026-12-27 | 自有套件 | w-orm-lmdb、w-orm-level、w-orm-lowdb | 只有大小寫不同之名稱(`k`、`K`)於不分大小寫之檔案系統為同一資料夾或檔;單看一個名稱無從判定,現況照收並於 README 註明.要處置者須於開啟時比對實際之資料夾名稱 | 帳本 R-STOREOPT-01〈已知限制〉 |

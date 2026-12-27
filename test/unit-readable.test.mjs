@@ -11,7 +11,7 @@ import { genRevoked, genTagThrow, genOwnKeysThrow, genGetterElem0, secrets } fro
 //  R1 呼叫端給的資料容器(data)、選項(建構opt與各方法之option)、主鍵參數(selectByPk之pk): 判斷函數(iseobj、isearr、isestr、isbol、isobj)回false之分支內,
 //     以chkReadable分辨「不可讀」與「可讀而型別不符」; 探針置於判斷函數回false之後(有效輸入不多讀)
 //  R2 不可讀者走原失敗通道: 寫入入口與selectByPk為error事件恰一次後reject、資料庫不變, 建構為同步throw; 訊息為固定詞彙invalid <名稱>: must be a readable value(不含原例外文字)
-//  R3 可讀而型別不符者行為不變(輸入無效之通道): insert與insertBulk回{n:0,nInserted:0,ok:1}(returnList為true時insert回[])、save與del回[]、selectByPk回null、建構忽略並用預設
+//  R3 可讀而型別不符者行為不變(輸入無效之通道): insert與insertBulk回{n:0,nInserted:0,ok:1}(returnList為true時insert回[])、save與del回[]、selectByPk回null、建構之useCache與autoGenPk忽略並用預設(opt本身與url、db、cl則拒絕, 見unit-storeopt)
 //  R4 chkReadable不呼叫存取器: 陣列[0]為存取器而拋錯者由呼叫端自讀; 其餘存取器拋錯(無從偵測)維持原錯誤, 惟入口階段之拋錯亦走error事件恰一次後reject
 //每案使用全新資料表(含一筆種子), 以select核對資料庫
 
@@ -406,16 +406,19 @@ describe('readable', function() {
             }
         }
 
-        //save之option成員(autoInsert、merge)只判是否嚴格等於false, 不讀取其內容: 不可讀之值非false而用預設, 不拒絕
+        //save之option成員(autoInsert、merge)之值本身不可讀: 整批拒絕(R2), 無數據者亦同(R-EMPTYOPT-01)
         for (let c of unreadables) {
-            it(`save: option.autoInsert and option.merge are ${c.name} -> not false so the defaults apply, never read (unchanged)`, async function() {
-                await withWo(async(wo, evs) => {
-                    let r = await wo.save({ id: 'a1', name: 'n' }, { autoInsert: c.make(), merge: c.make() })
-                    assert.deepStrictEqual(r, [{ n: 1, nInserted: 1, nModified: 0, ok: 1 }])
-                    assert.deepStrictEqual(await ids(wo), ['a1', 'seed'])
-                    assert.strictEqual(evs.filter((v) => v.type === 'error').length, 0)
-                })
-            })
+            for (let key of ['autoInsert', 'merge']) {
+                for (let [nm, data] of [['rows', [{ id: 'a1', name: 'n' }, { id: 'seed', v: 2 }]], ['an empty batch', []]]) {
+                    it(`save: option.${key} is ${c.name}, ${nm} -> rejected as unreadable (R2), nothing written`, async function() {
+                        await withWo(async(wo, evs) => {
+                            let r = await settle(wo.save(data, { [key]: c.make() }))
+                            await assertRejectedAsUnreadable(wo, evs, r, 'save', `invalid option.${key}: must be a readable value`)
+                            assert.deepStrictEqual(await wo.selectByPk('seed'), { id: 'seed', v: 1 })
+                        })
+                    })
+                }
+            }
         }
 
         //backup: option與option.compact
@@ -554,8 +557,19 @@ describe('readable', function() {
             }
         }
 
+        //R-STOREOPT-01: 決定儲存位置之db、cl可讀而不是字串者拒絕(其餘各值與url見unit-storeopt)
+        for (let key of ['db', 'cl']) {
+            for (let c of readableWrongs) {
+                it(`opt.${key} is ${c.name} -> throws synchronously, no folder created`, function() {
+                    let url = mkUrl()
+                    assert.throws(() => WOrm({ url, db: 'worm', cl: 'c', [key]: c.make() }), (err) => err.message === `invalid opt.${key}: must be a non-empty string`)
+                    assert.strictEqual(fs.existsSync(url), false)
+                })
+            }
+        }
+
         //R3: 可讀而型別不符者忽略並用預設(本套件慣例)
-        for (let key of ['db', 'cl', 'useCache', 'autoGenPk']) {
+        for (let key of ['useCache', 'autoGenPk']) {
             for (let c of readableWrongs) {
                 it(`opt.${key} is ${c.name} -> ignored and default used (R3 unchanged)`, async function() {
                     let url = mkUrl()
@@ -565,12 +579,6 @@ describe('readable', function() {
                     try {
                         await wo.insert({ name: 'n' }) //autoGenPk預設true: 未帶id者補值
                         assert.strictEqual((await wo.select()).length, 1)
-                        if (key === 'db') {
-                            assert.strictEqual(fs.existsSync(path.join(url, 'worm', 'c')), true)
-                        }
-                        if (key === 'cl') {
-                            assert.strictEqual(fs.existsSync(path.join(url, 'worm', 'test')), true)
-                        }
                     }
                     finally {
                         await wo.close()
@@ -1008,9 +1016,9 @@ describe('readable', function() {
             for (let n of names) {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
-            //呼叫端給的值(12個站點、12次呼叫): isestr 4(opt.url、db、cl、selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口, 內含iseobj與isearr)、isobj 1(procPk之元素)
+            //呼叫端給的值(9個站點、9次呼叫; opt本身與opt.url、db、cl之判定在chkStoreOpt.mjs, 見unit-storeopt): isestr 1(selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口, 內含iseobj與isearr)、isobj 1(procPk之元素)
             //內部值(15次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 6(快取、結果、複製後之data 4處)
-            assert.deepStrictEqual(got, { isestr: 6, isbol: 3, iseobj: 4, isearr: 0, isobj: 4, isarr: 6 })
+            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 4, isarr: 6 })
             assert.strictEqual(count(/\bhasRows\(/g), 4)
         })
 
@@ -1021,9 +1029,10 @@ describe('readable', function() {
             //自有鍵之讀取只於標籤為[object Object]時進行(iseobj之for...in之範圍), 不為型別陣列、Buffer等列舉全部索引
             assert.ok(/Object\.prototype\.toString\.call\(data\) === '\[object Object\]' && chkReadable\(data, \{ ownKeys: true \}\) !== ''/.test(text))
             assert.strictEqual(count(/ownKeys: true/g), 1)
-            //建構: 五個成員皆於判斷函數回false之分支內呼叫chkOptReadable
+            //建構: opt本身與url、db、cl經chkStoreOpt.mjs, 其餘二成員於判斷函數回false之分支內呼叫chkOptReadable
             let ctor = [...text.matchAll(/if \(!(isestr|isbol)\((\w+)\)\) \{\s*chkOptReadable\('(\w+)', (\w+)\)/g)].map((m) => `${m[1]}:${m[2]}:${m[3]}:${m[4]}`)
-            assert.deepStrictEqual(ctor, ['isestr:url:url:url', 'isestr:db:db:db', 'isestr:cl:cl:cl', 'isbol:useCache:useCache:useCache', 'isbol:autoGenPk:autoGenPk:autoGenPk'])
+            assert.deepStrictEqual(ctor, ['isbol:useCache:useCache:useCache', 'isbol:autoGenPk:autoGenPk:autoGenPk'])
+            assert.ok(/\bchkOpt\(opt\)\s+let url = getLoc\('url', getOptVal\('url'\), '\.\/_db'\)\s+let db = getLoc\('db', getOptVal\('db'\), 'worm'\)\s+let cl = getLoc\('cl', getOptVal\('cl'\), 'test'\)/.test(text))
             //data: 四個入口皆於hasRows回false之後呼叫isUnreadableData, 且各以固定之mode拒絕; save另記下有無數據, 於選項檢核之後才回傳(R-EMPTYOPT-01)
             let modes = [...text.matchAll(/(?:if \(!hasRows\(data\)\) \{\s*if \(|let bRows = hasRows\(data\)\s*if \(!bRows && )isUnreadableData\(data\)\) \{\s*return procUnreadableData\('(\w+)'\)/g)].map((m) => m[1])
             assert.deepStrictEqual(modes, ['insert', 'insertBulk', 'save', 'del'])

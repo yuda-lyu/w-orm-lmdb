@@ -47,7 +47,7 @@ describe('diagsite', function() {
 
         it('R-DIAG-01-9 src內無自寫之診斷或遮罩模組(getDiag.mjs已刪), 診斷與遮罩一律用wsemi之共用函數', function() {
             let files = fs.readdirSync(dirSrc).sort()
-            assert.deepStrictEqual(files, ['WOrmLmdb.mjs', 'cloneRows.mjs', 'dropUndefined.mjs', 'hasRows.mjs', 'reqMingo.js', 'viewsToBytes.mjs'])
+            assert.deepStrictEqual(files, ['WOrmLmdb.mjs', 'chkStoreOpt.mjs', 'cloneRows.mjs', 'dropUndefined.mjs', 'hasRows.mjs', 'reqMingo.js', 'viewsToBytes.mjs'])
             assert.ok(text.includes('import getDiag from \'wsemi/src/getDiag.mjs\''))
             assert.ok(text.includes('import getDiagSecrets from \'wsemi/src/getDiagSecrets.mjs\''))
             assert.ok(!/getDiag\.mjs'/.test(text.replace(/wsemi\/src\/getDiag\.mjs'/g, '')), '不得匯入本地之getDiag.mjs')
@@ -92,10 +92,15 @@ describe('diagsite', function() {
             assert.strictEqual(count(/ownErrs\.has\(err\)/g), 3, 'outErr、outMsg與backup各一')
         })
 
-        it('R-DIAG-01-9 本套件自身之錯誤全集: new Error僅6處(建構時良構檢核與不可讀檢核共3處[opt成員之良構、getOptVal之opt本身與拋錯存取器之不可讀、chkOptReadable之opt成員值之不可讀, R-READABLE-01]、mkErr、已關閉之立即reject、backup之reject包裝), 其餘一律mkErr登記', function() {
+        it('R-DIAG-01-9 本套件自身之錯誤全集: new Error僅5處(建構時不可讀檢核2處[getOptVal之opt本身與拋錯存取器之不可讀、chkOptReadable之opt成員值之不可讀, R-READABLE-01]、mkErr、已關閉之立即reject、backup之reject包裝), 其餘一律mkErr登記; chkStoreOpt.mjs之2處皆為建構時之固定詞彙(R-STOREOPT-01)', function() {
+            let code = fs.readFileSync(path.join(dirSrc, 'chkStoreOpt.mjs'), 'utf8')
+            assert.deepStrictEqual(code.match(/new Error\(.*$/gm), [
+                'new Error(`invalid ${name}: ${chkReadable(v) === \'\' ? want : \'must be a readable value\'}`)', // eslint-disable-line no-template-curly-in-string
+                'new Error(`invalid opt.${key}: ${r}`)', // eslint-disable-line no-template-curly-in-string
+            ])
+            assert.ok(!/console|process\./.test(code))
             let ls = lines.filter((l) => /new Error\(/.test(l)).map((l) => l.trim())
             assert.deepStrictEqual(ls, [
-                'throw new Error(`invalid opt.${name}: ${r}`)', // eslint-disable-line no-template-curly-in-string
                 'throw new Error(chkReadable(opt) !== \'\' ? \'invalid opt: must be a readable value\' : `invalid opt.${name}: must be a readable value`)', // eslint-disable-line no-template-curly-in-string
                 'throw new Error(`invalid opt.${name}: must be a readable value`)', // eslint-disable-line no-template-curly-in-string
                 'let err = new Error(msg)',

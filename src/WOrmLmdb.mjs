@@ -33,6 +33,7 @@ import cloneRows, { cloneData } from './cloneRows.mjs'
 import hasRows from './hasRows.mjs'
 import dropUndefined from './dropUndefined.mjs'
 import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
+import { chkOpt, getLoc } from './chkStoreOpt.mjs'
 
 
 /**
@@ -72,6 +73,11 @@ import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
  * 原因為string contains lone surrogate、string contains NUL(僅主鍵)、not a string或string is empty(del之id未給、非字串或空字串)。
  * U+FFFD本身與成對代理(emoji等)為良構，照常接受。既有資料不遷移，檢出與清除法見README。
  *
+ * 決定儲存位置之設定(w-orm系列規則): opt.url、opt.db、opt.cl給了而不是有內容之字串(數字、布林、物件、空字串等)者，建構時同步throw，訊息為invalid opt.<名>: must be a non-empty string；
+ * opt本身給了而不是物件(字串、數字、函數、陣列、Map等)者為invalid opt: must be an object。皆先於建立任何檔案與資料夾，訊息不含輸入值，不改用預設(否則資料寫進沒有人指定之位置而沒有提示)。
+ * undefined與null為未給，取預設；只有空白之字串照收；類別實例、無原型物件等照收，繼承而來之鍵亦讀取。
+ * 三者之任一段(以/與\分段)以點結尾者(如'k.'、'a./b')為invalid opt.<名>: must not end with a dot，段落為.或..者照收：Windows去除結尾之點，'k'與'k.'落到同一資料夾而兩個資料表寫在一起，全平台一律拒絕。
+ *
  * 主鍵(id)之未帶與給了(w-orm系列規則，R-PKGIVEN-01): 只有id為undefined、null、空字串(含鍵不存在)視為未帶，autoGenPk為true時自動產生，為false時整批reject(can not <入口> by data[k] without valid id when autoGenPk is false)；
  * 長64以上且含U+0001～U+0004者不可寫入(可與另一較短之主鍵編碼為同一鍵)，訊息為invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[k].id]，讀取與刪除不受限；
  * 實際存入之列(insert、insertBulk之類別實例存其toJSON之回傳值)須保有同一id，否則拒絕，訊息為can not <入口> by data[k] whose toJSON does not keep the id；
@@ -83,11 +89,11 @@ import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
  * 繼承值不得被當成主鍵——不跳過、不撞鍵、不覆寫、不刪除庫內與繼承值同值之既有列，亦不寫入缺id欄之列。del對繼承之id視為未給(該筆ok為0並附invalid id: not a string at [data[k].id]，不刪除同值之既有列)。
  * 判定先以既有路徑取值，值為未帶即短路，只有值為給了才查是否自有可列舉(不呼叫getter、不多讀有效輸入)；selectByPk收純量，不適用。非主鍵欄之繼承欄位之處置不變。
  *
- * 讀取即拋錯之輸入(w-orm系列規則，R-READABLE-01，wsemi之chkReadable): 呼叫端給的資料容器(data)、選項(opt與option及其成員returnList、compact)與主鍵參數(selectByPk之pk)，其判斷函數判為無效之分支內，
+ * 讀取即拋錯之輸入(w-orm系列規則，R-READABLE-01，wsemi之chkReadable): 呼叫端給的資料容器(data)、選項(opt與option及其成員returnList、autoInsert、merge、compact)與主鍵參數(selectByPk之pk)，其判斷函數判為無效之分支內，
  * 以chkReadable分辨「不可讀」(已撤銷之Proxy、Symbol.toStringTag拋錯者、ownKeys陷阱拋錯者、長度為1而[0]為存取器且拋錯之陣列)與「可讀而型別不符」：
  * 不可讀者依各入口原失敗通道拒絕，訊息為固定詞彙invalid <名稱>: must be a readable value(名稱為opt、opt.<名>、data、option、option.<名>、pk；不含原例外文字與值)——
  * 建構為同步throw，insert、insertBulk、save、del、selectByPk與backup為error事件恰一次後reject(入口階段拒絕之error事件，其data為null，不把不可讀之值交給訂閱函數)，不寫入、不重設快取；
- * 可讀而型別不符者行為不變(輸入無效之通道：insert與insertBulk回{n:0,nInserted:0,ok:1}、returnList為true時insert回[]、save與del回[]、selectByPk回null、建構與非布林之option成員依預設)。
+ * 可讀而型別不符者行為不變(輸入無效之通道：insert與insertBulk回{n:0,nInserted:0,ok:1}、returnList為true時insert回[]、save與del回[]、selectByPk回null、opt.useCache與opt.autoGenPk及非布林之option成員依預設；opt本身與opt.url、opt.db、opt.cl則拒絕，見上述決定儲存位置之設定)。
  * 存取器拋錯(容器可讀而其成員為拋錯之getter，chkReadable不呼叫存取器，於讀取處捕捉)同樣轉固定詞彙(invalid opt.<名>、invalid option.<鍵>: must be a readable value)而走原通道，不轉出存取器拋出之文字；資料列(類別實例)之原型上之id存取器拋錯者(本套件讀取主鍵時才拋)同轉invalid data: must be a readable value，整批reject(含del)、error事件之data為null；
  * 資料複製階段(cloneDeep)拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器)同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
  * 複製處之拋錯不分辨原因：可讀而無法複製者與過深之巢狀(引擎之堆疊溢位)亦同轉invalid data: must be a readable value，走同一通道，不轉出引擎之錯誤文字。已關閉之實例收到資料容器不可讀之呼叫，error事件之data亦為null(可讀者仍為輸入數據)。
@@ -112,10 +118,10 @@ import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
  * 不在此範圍: 底層lmdb-js自身之輸出(其JS層console.error/warn，與原生層直寫stderr者；後者於紀錄無法解壓時會傾印該筆紀錄之位元組)，不經本套件之出口，無從攔截或遮罩，部署面應視該程序之stderr為敏感。
  *
  * @class
- * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.url='_db'] 輸入資料庫用資料夾字串，預設'_db'；含孤立代理字元者建構時throw
- * @param {String} [opt.db='worm'] 輸入使用資料庫名稱字串，預設'worm'；含孤立代理字元者建構時throw
- * @param {String} [opt.cl='test'] 輸入使用資料表名稱字串，預設'test'；含孤立代理字元者建構時throw
+ * @param {Object} [opt={}] 輸入設定物件，預設{}；給了而不是物件者建構時throw
+ * @param {String} [opt.url='_db'] 輸入資料庫用資料夾字串，預設'_db'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw，不改用預設
+ * @param {String} [opt.db='worm'] 輸入使用資料庫名稱字串，預設'worm'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw
+ * @param {String} [opt.cl='test'] 輸入使用資料表名稱字串，預設'test'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw
  * @param {Boolean} [opt.useCache=false] 輸入是否使用select快取，快取只反映本實例之寫入，不反映同一程序之其他實例或其他程序之寫入，故僅適用於同一資料表只由本實例存取之情形；delAll一律直讀資料庫而不經快取，預設false
  * @param {Boolean} [opt.autoGenPk=true] 輸入insert與save於數據未帶主鍵(本套件為id欄位，僅undefined、null、空字串視為未帶)時是否自動產生主鍵值，預設true；給false代表主鍵改由呼叫端自備，套件不產生亦不檢查其唯一性，未帶主鍵者將reject；給了而非字串者不隨此選項改變，一律拒絕(見主鍵之未帶與給了)；id為繼承或自有不可列舉者視為未帶(見主鍵只認自有可列舉之資料屬性)。選項值不可讀(已撤銷之Proxy、拋錯之存取器等)者建構時throw(invalid opt.autoGenPk: must be a readable value)，非布林之可讀值依預設
  * @param {Boolean} [opt.logDetail=false] 輸入是否還原診斷輸出為含錯誤原文之完整細節(儲存位置仍遮罩)，僅true生效，預設false
@@ -126,15 +132,6 @@ function WOrmLmdb(opt = {}) {
 
     //_cache
     let _cache = null
-
-    //chkOptStr, 儲存位址名稱(opt.url、opt.db、opt.cl)之良構檢核, 孤立代理字元者於建構時同步throw, 先於open建立任何資料夾:
-    //路徑經檔案系統UTF-8化後孤立代理被改寫為U+FFFD, 不同名稱將落到同一位置而兩實例共用同一資料表; 名稱不檢NUL(opt.nul為false), 訊息不回顯值
-    let chkOptStr = (name, v) => {
-        let r = chkOrmStr(v, { nul: false })
-        if (r !== null) {
-            throw new Error(`invalid opt.${name}: ${r}`)
-        }
-    }
 
     //getOptVal, 取opt之成員值(R-READABLE-01, 全族口徑A1與A2): 讀取拋錯一律為建構時同步throw之固定詞彙, 不轉出使用端物件(存取器、Proxy陷阱)拋出之文字:
     //opt本身不可讀(經chkReadable判定: 已撤銷之Proxy、get陷阱與Symbol.toStringTag拋錯者)為invalid opt; 容器可讀而該成員為拋錯之存取器(chkReadable不呼叫存取器)為invalid opt.<名>
@@ -147,7 +144,7 @@ function WOrmLmdb(opt = {}) {
         }
     }
 
-    //chkOptReadable, opt之成員值為呼叫端給的值: 判斷函數(isestr、isbol)回false後以chkReadable分辨「不可讀」與「型別不符」(R-READABLE-01);
+    //chkOptReadable, opt.useCache與opt.autoGenPk之值為呼叫端給的值: 判斷函數(isbol)回false後以chkReadable分辨「不可讀」與「型別不符」(R-READABLE-01);
     //不可讀者(已撤銷之Proxy、Symbol.toStringTag拋錯者等)走原失敗通道(建構時同步throw), 訊息為固定詞彙, 不被忽略而改用預設; 可讀而型別不符者仍忽略並用預設(本套件慣例)
     let chkOptReadable = (name, v) => {
         if (chkReadable(v) !== '') {
@@ -155,35 +152,17 @@ function WOrmLmdb(opt = {}) {
         }
     }
 
+    //chkOpt, 先於讀取任何鍵(R-STOREOPT-01)
+    chkOpt(opt)
+
     //url
-    let url = getOptVal('url')
-    if (!isestr(url)) {
-        chkOptReadable('url', url)
-        url = './_db'
-    }
-    else {
-        chkOptStr('url', url)
-    }
+    let url = getLoc('url', getOptVal('url'), './_db')
 
     //db
-    let db = getOptVal('db')
-    if (!isestr(db)) {
-        chkOptReadable('db', db)
-        db = 'worm'
-    }
-    else {
-        chkOptStr('db', db)
-    }
+    let db = getLoc('db', getOptVal('db'), 'worm')
 
     //cl
-    let cl = getOptVal('cl')
-    if (!isestr(cl)) {
-        chkOptReadable('cl', cl)
-        cl = 'test'
-    }
-    else {
-        chkOptStr('cl', cl)
-    }
+    let cl = getLoc('cl', getOptVal('cl'), 'test')
 
     //useCache
     let useCache = getOptVal('useCache')
@@ -1216,7 +1195,7 @@ function WOrmLmdb(opt = {}) {
      *
      * @memberOf WOrmLmdb
      * @param {Object|Array} data 輸入數據物件或陣列；id給了而非字串者該筆ok為0並附err(invalid id: not a string at [data[k].id])而不替換為新主鍵，id為繼承(原型鏈上)或自有不可列舉者視為未帶(autoGenPk為true補新主鍵、為false整批reject，不以繼承值覆寫同值之既有列)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
-     * @param {Object} [option={}] 輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器者同樣轉固定詞彙(invalid option.<鍵>: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)
+     * @param {Object} [option={}] 輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器，或其值本身不可讀者，同樣整批reject(invalid option.<鍵>: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)
      * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true；僅嚴格給false才不插入，其餘值(含null、0、''、NaN)一律視同true。merge為false時同樣適用，已有數據者不受影響
      * @param {boolean} [option.merge=true] 輸入已有數據時是否保留輸入未給之欄位，預設為true(有給之欄位整個取代，未給者保留)；僅嚴格給false才改為整筆覆寫(存入者恰為該筆輸入之內容)，其餘值(含null、0、'false')一律視同true。覆寫時[內容相同不寫入]之基準為輸入與既有數據相同
      * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列，各筆為{n,nInserted,nModified,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗者(如主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、須插入而主鍵超過上述上限、數據無法序列化)ok為0並附err，reject回傳錯誤訊息；數據元素非物件、含Blob等整批性錯誤於任何寫入之前reject；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已處理之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
@@ -1236,15 +1215,15 @@ function WOrmLmdb(opt = {}) {
             return procUnreadableData('save')
         }
 
-        //autoInsert與isOverwrite, option為呼叫端給的值: option不可讀(已撤銷之Proxy等)或其成員為拋錯之存取器者依原失敗通道(error事件恰一次且data為null後reject, 不寫入)以固定詞彙拒絕(R-READABLE-01, 全族口徑A1與A2);
-        //二者皆只有嚴格等於false者才改變預設行為, 其餘(未給、true與非布林值)一律用預設, 不讀取其內容:
+        //autoInsert與isOverwrite, option為呼叫端給的值: option不可讀(已撤銷之Proxy等)、其成員為拋錯之存取器或值本身不可讀者依原失敗通道(error事件恰一次且data為null後reject, 不寫入)以固定詞彙拒絕(R-READABLE-01, 全族口徑A1與A2);
+        //二者皆只有嚴格等於false者才改變預設行為, 其餘(未給、true與可讀之非布林值)一律用預設:
         //autoInsert: false者不插入; isOverwrite: option.merge為false者為整筆覆寫, 其餘只取代有給之欄;
         //選項取值拋錯屬整批性錯誤而先發出error事件(T10.3), 且於任何寫入之前
         let autoInsert = true
         let isOverwrite = false
         try {
-            autoInsert = getOpt(option, 'autoInsert') !== false
-            isOverwrite = getOpt(option, 'merge') === false
+            autoInsert = getOptBol(option, 'autoInsert', true)
+            isOverwrite = !getOptBol(option, 'merge', true)
         }
         catch (err) {
             return rejectIn('save', err)

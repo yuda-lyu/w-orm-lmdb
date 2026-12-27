@@ -9,7 +9,7 @@ import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
 import WOrm from '../src/WOrmLmdb.mjs'
 
 
-//條件(find)之系列白名單(帳本R-FIND-01; 規則: C:\opensrcOper\dspec\w-orm系列條件語法支援盤點.md〈一之三〉)
+//條件(find)之系列白名單(帳本R-FIND-01; 規則: 跨套件規格「w-orm系列條件語法支援盤點」〈一之三〉)
 //共用檢核為wsemi之cvOrmFind, 契約案例表為wsemi之_cvOrmFindCases(各w-orm-*逐案對公開select與delAll執行, 每案以seed()重建),
 //本檔驗證select與delAll確實於入口呼叫並只使用檢核後之複本, 而未被後端(mingo)略過
 //lmdb屬MongoDB式族, 命中集合取案例之ids.mongo; 本套件之$in上限即共用預設(10000), 故案例之need不使本套件reject
