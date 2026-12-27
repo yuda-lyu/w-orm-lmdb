@@ -105,6 +105,10 @@ select與delAll之條件於最上層(或最上層$and之任一項)以字串限�
 原因為string contains lone surrogate、string contains NUL(僅主鍵)、not a string或string is empty(del之id未給、非字串或空字串)。
 U+FFFD本身與成對代理(emoji等)為良構，照常接受。既有資料不遷移，檢出與清除法見README。</li>
 </ol>
+<p>決定儲存位置之設定(w-orm系列規則): opt.url、opt.db、opt.cl給了而不是有內容之字串(數字、布林、物件、空字串等)者，建構時同步throw，訊息為invalid opt.&lt;名&gt;: must be a non-empty string；
+opt本身給了而不是物件(字串、數字、函數、陣列、Map等)者為invalid opt: must be an object。皆先於建立任何檔案與資料夾，訊息不含輸入值，不改用預設(否則資料寫進沒有人指定之位置而沒有提示)。
+undefined與null為未給，取預設；只有空白之字串照收；類別實例、無原型物件等照收，繼承而來之鍵亦讀取。
+三者之任一段(以/與\分段)以點結尾者(如'k.'、'a./b')為invalid opt.&lt;名&gt;: must not end with a dot，段落為.或..者照收：Windows去除結尾之點，'k'與'k.'落到同一資料夾而兩個資料表寫在一起，全平台一律拒絕。</p>
 <p>主鍵(id)之未帶與給了(w-orm系列規則，R-PKGIVEN-01): 只有id為undefined、null、空字串(含鍵不存在)視為未帶，autoGenPk為true時自動產生，為false時整批reject(can not &lt;入口&gt; by data[k] without valid id when autoGenPk is false)；
 長64以上且含U+0001～U+0004者不可寫入(可與另一較短之主鍵編碼為同一鍵)，訊息為invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[k].id]，讀取與刪除不受限；
 實際存入之列(insert、insertBulk之類別實例存其toJSON之回傳值)須保有同一id，否則拒絕，訊息為can not &lt;入口&gt; by data[k] whose toJSON does not keep the id；
@@ -114,11 +118,11 @@ insert與insertBulk整批reject(error事件恰一次，不寫入任何一筆)、
 autoGenPk為true時補新主鍵(自有可列舉之資料屬性，遮蔽原型上之值)，為false時依未帶整批reject(can not &lt;入口&gt; by data[k] without valid id when autoGenPk is false)；
 繼承值不得被當成主鍵——不跳過、不撞鍵、不覆寫、不刪除庫內與繼承值同值之既有列，亦不寫入缺id欄之列。del對繼承之id視為未給(該筆ok為0並附invalid id: not a string at [data[k].id]，不刪除同值之既有列)。
 判定先以既有路徑取值，值為未帶即短路，只有值為給了才查是否自有可列舉(不呼叫getter、不多讀有效輸入)；selectByPk收純量，不適用。非主鍵欄之繼承欄位之處置不變。</p>
-<p>讀取即拋錯之輸入(w-orm系列規則，R-READABLE-01，wsemi之chkReadable): 呼叫端給的資料容器(data)、選項(opt與option及其成員returnList、compact)與主鍵參數(selectByPk之pk)，其判斷函數判為無效之分支內，
+<p>讀取即拋錯之輸入(w-orm系列規則，R-READABLE-01，wsemi之chkReadable): 呼叫端給的資料容器(data)、選項(opt與option及其成員returnList、autoInsert、merge、compact)與主鍵參數(selectByPk之pk)，其判斷函數判為無效之分支內，
 以chkReadable分辨「不可讀」(已撤銷之Proxy、Symbol.toStringTag拋錯者、ownKeys陷阱拋錯者、長度為1而[0]為存取器且拋錯之陣列)與「可讀而型別不符」：
 不可讀者依各入口原失敗通道拒絕，訊息為固定詞彙invalid &lt;名稱&gt;: must be a readable value(名稱為opt、opt.&lt;名&gt;、data、option、option.&lt;名&gt;、pk；不含原例外文字與值)——
 建構為同步throw，insert、insertBulk、save、del、selectByPk與backup為error事件恰一次後reject(入口階段拒絕之error事件，其data為null，不把不可讀之值交給訂閱函數)，不寫入、不重設快取；
-可讀而型別不符者行為不變(輸入無效之通道：insert與insertBulk回{n:0,nInserted:0,ok:1}、returnList為true時insert回[]、save與del回[]、selectByPk回null、建構與非布林之option成員依預設)。
+可讀而型別不符者行為不變(輸入無效之通道：insert與insertBulk回{n:0,nInserted:0,ok:1}、returnList為true時insert回[]、save與del回[]、selectByPk回null、opt.useCache與opt.autoGenPk及非布林之option成員依預設；opt本身與opt.url、opt.db、opt.cl則拒絕，見上述決定儲存位置之設定)。
 存取器拋錯(容器可讀而其成員為拋錯之getter，chkReadable不呼叫存取器，於讀取處捕捉)同樣轉固定詞彙(invalid opt.&lt;名&gt;、invalid option.&lt;鍵&gt;: must be a readable value)而走原通道，不轉出存取器拋出之文字；資料列(類別實例)之原型上之id存取器拋錯者(本套件讀取主鍵時才拋)同轉invalid data: must be a readable value，整批reject(含del)、error事件之data為null；
 資料複製階段(cloneDeep)拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器)同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
 複製處之拋錯不分辨原因：可讀而無法複製者與過深之巢狀(引擎之堆疊溢位)亦同轉invalid data: must be a readable value，走同一通道，不轉出引擎之錯誤文字。已關閉之實例收到資料容器不可讀之呼叫，error事件之data亦為null(可讀者仍為輸入數據)。</p>
@@ -145,7 +149,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line125">line 125</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line131">line 131</a>
     </li></ul></dd>
     
 
@@ -254,7 +258,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
                 </td>
             
 
-            <td class="description last"><p>輸入設定物件，預設{}</p>
+            <td class="description last"><p>輸入設定物件，預設{}；給了而不是物件者建構時throw</p>
                 <h6>Properties</h6>
                 
 
@@ -317,7 +321,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
                 </td>
             
 
-            <td class="description last"><p>輸入資料庫用資料夾字串，預設'_db'；含孤立代理字元者建構時throw</p></td>
+            <td class="description last"><p>輸入資料庫用資料夾字串，預設'_db'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw，不改用預設</p></td>
         </tr>
 
     
@@ -357,7 +361,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
                 </td>
             
 
-            <td class="description last"><p>輸入使用資料庫名稱字串，預設'worm'；含孤立代理字元者建構時throw</p></td>
+            <td class="description last"><p>輸入使用資料庫名稱字串，預設'worm'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw</p></td>
         </tr>
 
     
@@ -397,7 +401,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
                 </td>
             
 
-            <td class="description last"><p>輸入使用資料表名稱字串，預設'test'；含孤立代理字元者建構時throw</p></td>
+            <td class="description last"><p>輸入使用資料表名稱字串，預設'test'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw</p></td>
         </tr>
 
     
@@ -670,7 +674,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1883">line 1883</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1862">line 1862</a>
     </li></ul></dd>
     
 
@@ -955,7 +959,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1529">line 1529</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1508">line 1508</a>
     </li></ul></dd>
     
 
@@ -1140,7 +1144,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1731">line 1731</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1710">line 1710</a>
     </li></ul></dd>
     
 
@@ -1318,7 +1322,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line944">line 944</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line923">line 923</a>
     </li></ul></dd>
     
 
@@ -1609,7 +1613,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1091">line 1091</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1070">line 1070</a>
     </li></ul></dd>
     
 
@@ -1775,7 +1779,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1224">line 1224</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1203">line 1203</a>
     </li></ul></dd>
     
 
@@ -1923,7 +1927,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
                 </td>
             
 
-            <td class="description last"><p>輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器者同樣轉固定詞彙(invalid option.&lt;鍵&gt;: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)</p>
+            <td class="description last"><p>輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器，或其值本身不可讀者，同樣整批reject(invalid option.&lt;鍵&gt;: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)</p>
                 <h6>Properties</h6>
                 
 
@@ -2110,7 +2114,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line807">line 807</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line786">line 786</a>
     </li></ul></dd>
     
 
@@ -2289,7 +2293,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line879">line 879</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line858">line 858</a>
     </li></ul></dd>
     
 
@@ -2446,7 +2450,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 12:53:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 16:49:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
