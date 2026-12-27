@@ -5,14 +5,24 @@ import cloneDeepWith from 'lodash-es/cloneDeepWith.js'
 //reKept, lodash之cloneDeep不複製而沿用原參照之型別陣列
 let reKept = /^\[object (BigInt64|BigUint64|Float16)Array\]$/
 
-//copyView, 上述型別陣列與SharedArrayBuffer(cloneDeep亦沿用原參照)另行複製, 令呼叫後改動其內容不影響寫入之值; 其餘回傳undefined, 由cloneDeep處理
+//copyView, 上述型別陣列、SharedArrayBuffer(cloneDeep亦沿用原參照)與Buffer另行複製, 令複本與原值不共用記憶體; 其餘回傳undefined, 由cloneDeep處理
+//Buffer: 打包後之dist內, cloneDeep改以buffer.slice()複製而與原值共用記憶體; 直接使用src時則不共用, 故只測src看不出來
 let copyView = (v) => {
     if (v instanceof SharedArrayBuffer) {
         let r = new SharedArrayBuffer(v.byteLength) //不用slice: 長度為0者拋錯
         new Uint8Array(r).set(new Uint8Array(v))
         return r
     }
+    if (Buffer.isBuffer(v)) {
+        return Buffer.from(v)
+    }
     return ArrayBuffer.isView(v) && reKept.test(Object.prototype.toString.call(v)) ? new v.constructor(v) : undefined
+}
+
+
+//cloneData, 深層複製數據, 其中之位元組值亦為獨立之複本(帳本R-VIEWBYTES-01規則3)
+export let cloneData = (data) => {
+    return cloneDeepWith(data, copyView)
 }
 
 
@@ -22,9 +32,9 @@ let copyView = (v) => {
 //讀取成員而拋錯者不攔截, 由呼叫端轉為其既有之錯誤
 let cloneRows = (data) => {
     if (Array.isArray(data)) {
-        return map(data, (v) => cloneDeepWith([v], copyView)[0])
+        return map(data, (v) => cloneData([v])[0])
     }
-    return cloneDeepWith(data, copyView)
+    return cloneData(data)
 }
 
 

@@ -639,7 +639,9 @@ T8 已完成：README 已宣告單一行程內（同一實例，或同一路徑�
 
 **條件（find）白名單（T11）：已套**（2026-10-17）。`select`、`delAll` 於已關閉判定之後、任何讀取之前，呼叫 wsemi `cvOrmFind`（自成一個 `try` 且置於主 `try` 之前；失敗依 T10.3 先發出 `error` 事件再 `reject`，訊息原樣，不被其後 `catch` 之 closed 改寫，亦不重設快取），其後 `select` 與 `delAll` 共用之逐筆判定 `mkMatch` 只用檢核回傳之複本，複本無自有鍵者走「全部」分支；不再以 `iseobj(find)` 判斷分支。欄名同於 `Object.prototype` 成員者（`constructor` 等）以 null 原型淺複本判定，令其與不存在之欄位同為缺欄語意。`useCache` 已填入時壞條件仍 `reject`，`delAll` 壞條件不讀取、不刪除。測試 `test/unit-find-whitelist.test.mjs` 逐案執行案例表 241 案（另含訊息逐字等於共用檢核所給者、檢查之值即使用之值（頂層、`$or` 內、運算子物件內、熱快取、空條件判斷）、原型成員欄名之缺欄語意、Date 各位置、已關閉／關閉進行中／檢核途中關閉、檢核先於讀取、`useCache`、`delAll` 壞條件 `reject` 後立即 `close()` 不崩潰，共 286 案）。修正前之實測症狀（對 HEAD，案例表 239 案，未對修前版執行 H19、H20（預期使修前版長時間占用））：判定為「該拒收而接受」或「命中集合不符」者 121 案（最終測試對 HEAD 之 mocha 層紅 186 案），其中非條件物件之頂層值（`null`、`[]`、`'x'`、`123`、`true`、函數、`Date`、`Map`、`Set`、僅 Symbol 鍵、條件在原型上）使 `select` 回全表、`delAll` 刪光全表。
 
-**條件以字串限定主鍵者只讀取該些列：已實作**（2026-12-27，晚於 1.0.125）。`select`、`delAll` 之條件於最上層或最上層 `$and` 之任一項，對 `id` 為字串等值、`$eq` 字串或 `$in` 全為字串者，以主鍵取列後再以原條件判定，不讀取整表；次序與整表讀取相同（主鍵編碼後之位元組序），重複之主鍵只回傳一列。其餘條件、條件值含 U+FFFD 者，以及 `useCache` 開啟之 `select`，仍讀取整表。鍵與列內 `id` 不同之列（他方直接寫入，或存入 `toJSON` 所回傳之另一 `id` 者）不能以列內之 `id` 查得或刪除。
+**條件以字串限定主鍵者只讀取該些列：已實作**（2026-12-27，晚於 1.0.125）。`select`、`delAll` 之條件於最上層或最上層 `$and` 之任一項，對 `id` 為字串等值、`$eq` 字串或 `$in` 全為字串者，以主鍵取列後再以原條件判定，不讀取整表；次序與整表讀取相同（主鍵編碼後之位元組序），重複之主鍵只回傳一列。其餘條件、條件值含 U+FFFD 者，以及 `useCache` 開啟之 `select`，仍讀取整表。鍵與列內 `id` 不同之列（他方直接寫入，或 1.0.126 以前存入 `toJSON` 所回傳之另一 `id` 者）不能以列內之 `id` 查得或刪除。
+
+**鍵與列內 `id` 一對一：已實作**（2026-12-27，晚於 1.0.126）。長 64 以上且含 U+0001～U+0004 之主鍵可與較短之主鍵編碼為同一鍵，故不得寫入（`invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[k].id]`）；`toJSON` 之回傳值不含原 `id` 者亦不得寫入（`can not <入口> by data[k] whose toJSON does not keep the id`）。`insert`、`insertBulk` 整批 `reject`，`save` 為該筆 `ok: 0`；讀取與刪除不受限，舊版所寫入者仍可取得與清除。
 
 ### w-orm-mongodb
 
@@ -920,7 +922,7 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 
 **條件（find）白名單（T11）：已套**。`select`、`delAll` 於匯入 model 與開啟資料庫之前以 `cvOrmFind`（`maxIn: 2000`、`maxList: 999`）檢核並只用其複本；整個條件內相異之主鍵值合計至多 2000 個，因每個皆須由 Jet 判定。條件只能引用 model 所宣告且 Jet 可對應型別之欄，引用 `TIME`、`ENUM`、`JSON`、`BLOB` 等欄者整批 `reject`。`DATE` 欄以牆上時間比較（Jet 不存時區）。`$ne`、`$nin` 遇 `NULL` 依 T11.4 之 SQL 三值。
 
-**二進位值：未實作**（2026-12-27 實測，1.0.125）。`BLOB` 欄之任何值皆以其文字之 UTF-16 存入（`Buffer [1, 2, 3]` 為 `01 00 02 00 03 00`，`Uint8Array` 為文字 `1,2,3`），無法存入所給之位元組；文字欄之 `Uint8Array` 存為 `97,98,99`，`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 存為 `[object …]`；數值欄之 `Uint8Array [1, 2, 3]` 存為 `123`、日期欄存為 2001-02-03、布林欄存為 `true`，皆不報錯。`null` 正常。
+**二進位值：已實作**（2026-12-27，晚於 1.0.125；此前存成其文字之 UTF-16 而不報錯）。二進位欄（model 宣告為 `BLOB`、`STRING.BINARY`、`CHAR.BINARY` 或名稱含 `blob`、`binary`、`image` 之字串型別，且於 Jet 為二進位者）收到 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者，`insert`、`insertBulk`、`save` 皆存入所指範圍之位元組（含長度 0），讀回為 `Buffer`；字串以 UTF-8、有限數字之陣列以各元素之低 8 位元存入，其他值不可存入（`invalid data: only bytes, a string or an array of numbers can be stored at [data[k].<欄>]`）。其他欄收到位元組值（`invalid data: bytes can not be stored at [data[k].<欄>]`）、任何欄收到 `Blob`（含 `File`；`invalid data: a Blob can not be stored at [data[k].<欄>]`）者不可存入。一列內各二進位欄合計至多 1500000 位元組（`invalid data: bytes are too long at [data[k].<欄>], at most 1500000 bytes in one row`）。不可存入者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`。`save` 之內容比較以位元組為準。二進位欄不可作為 `select`、`delAll` 之條件。逾欄寬者由 Jet 拒絕；`BINARY(n)` 欄較短之值由 Jet 補 `00`。
 
 ### w-orm-lowdb
 

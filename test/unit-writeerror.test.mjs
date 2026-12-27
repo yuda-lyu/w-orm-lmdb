@@ -25,7 +25,7 @@ describe('writeerror', function() {
     //bads, 各類不可寫入之列; 鍵長以lmdb之鍵編碼計: 首字元碼小於28者多1位元組跳脫, 中文每字3位元組
     let bads = {
         key1979: () => ({ id: 'k'.repeat(1979) }),
-        keyEsc1979: () => ({ id: '\x01' + 'k'.repeat(1977) }),
+        keyEsc1979: () => ({ id: '\x05' + 'k'.repeat(1977) }),
         keyUtf8: () => ({ id: '中'.repeat(660) }),
         key70000: () => ({ id: 'k'.repeat(70000) }),
         bigint: () => ({ id: 'bad', v: 2n ** 70n }),
@@ -194,7 +194,7 @@ describe('writeerror', function() {
 
         //鍵長邊界: 恰為1978位元組者可寫入且可讀回
         let woE = WOrm({ url, db: 'worm', cl: 'edge' })
-        let edges = ['k'.repeat(1978), '\x01' + 'k'.repeat(1976), '中'.repeat(659)]
+        let edges = ['k'.repeat(1978), '\x05' + 'k'.repeat(1976), '中'.repeat(659)]
         let rE = await woE.insert(_.map(edges, (id) => ({ id })))
         let rd = []
         for (let id of edges) {
@@ -243,7 +243,7 @@ describe('writeerror', function() {
         //鍵超長於讀取側一律視為未命中, 不因長度而回錯誤, 亦不發出error事件(R-READ-03)
         let longs = {
             b1979: 'k'.repeat(1979),
-            esc1979: '\x01' + 'k'.repeat(1977),
+            esc1979: '\x05' + 'k'.repeat(1977),
             b4092: 'k'.repeat(4092),
             b4093: 'k'.repeat(4093),
             b70000: 'k'.repeat(70000),

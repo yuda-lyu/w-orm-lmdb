@@ -495,28 +495,128 @@ describe('find-bypk', function() {
             }
         })
 
-        //已知限制: 存入者為toJSON所回傳者(insert與insertBulk之類別實例; 三個寫入函數之自有toJSON函數且自有constructor欄之物件),
-        //其id與該列之鍵不同時, 該列不能以列內之id查得
-        let own = () => ({ id: 'a', v: 1, constructor: 'x', toJSON: () => ({ id: 'other', v: 1 }) })
-        let cases = [
-            ['insert', 'an instance of a class', () => new Row('a')],
-            ['insertBulk', 'an instance of a class', () => new Row('a')],
-            ['insert', 'an object with its own toJSON and constructor', own],
-            ['insertBulk', 'an object with its own toJSON and constructor', own],
-            ['save', 'an object with its own toJSON and constructor', own],
-        ]
-        for (let [fn, nm, mkRow] of cases) {
-            it(`[修前紅] limitation: ${fn} of ${nm} whose toJSON returns another id`, async function() {
-                let cl = newCl()
-                let wo = mk(cl)
-                await wo[fn](mkRow())
-                assert.deepEqual([...openRaw(cl).getRange()].map(({ key, value }) => [key, value]), [['a', { id: 'other', v: 1 }]])
-                assert.deepEqual(await wo.select({ id: 'other' }), [])
-                assert.deepEqual(await wo.select({ id: 'a' }), [])
-                assert.deepEqual(await wo.selectByPk('a'), { id: 'other', v: 1 })
-                assert.deepEqual(await wo.select({ v: 1 }), [{ id: 'other', v: 1 }])
-            })
+        //存入者為toJSON所回傳者(insert與insertBulk之類別實例; 三個寫入函數之自有toJSON函數且自有constructor欄之物件),
+        //其id與該列之鍵不同或不存在時拒絕: 存入後不能以列內之id查得(R-ROWKEY-01)
+        let mkOwn = (r) => ({ id: 'a', v: 1, constructor: 'x', toJSON: () => r })
+        let mkInst = (r) => {
+            class Inst {
+                toJSON() {
+                    return r
+                }
+            }
+            return Object.assign(new Inst(), { id: 'a', v: 1 })
         }
+        let sames = [{ id: 'a', v: 2 }]
+        let others = [{ id: 'other', v: 1 }, { v: 1 }, Object.assign(Object.create({ id: 'a' }), { v: 1 }), { id: 5, v: 1 }, { id: null }, {}, ['a'], 'a', null]
+        for (let fn of ['insert', 'insertBulk', 'save']) {
+            for (let [nm, mkRow] of [['an instance of a class', mkInst], ['an object with its own toJSON and constructor', mkOwn]]) {
+                it(`${fn} of ${nm}: rejected when toJSON does not keep the id`, async function() {
+                    let isInstSave = fn === 'save' && mkRow === mkInst //save只存自有欄位, 不採用類別之toJSON
+                    for (let r of [...others, ...sames]) {
+                        let cl = newCl()
+                        let wo = mk(cl)
+                        let evs = listen(wo)
+                        let rows = [{ id: 'ok', v: 0 }, mkRow(r)]
+                        let msg = `can not ${fn} by data[1] whose toJSON does not keep the id`
+                        let isBad = !isInstSave && others.includes(r)
+                        let stored = isInstSave ? { id: 'a', v: 1 } : r
+                        if (isBad && fn !== 'save') {
+                            await assert.rejects(wo[fn](rows), (e) => e.message === msg)
+                            assert.deepEqual([evs.length, evs[0][0], evs[0][3]], [1, 'error', msg])
+                            assert.deepEqual(await wo.select(), [])
+                            continue
+                        }
+                        let res = await wo[fn](rows)
+                        if (isBad) {
+                            assert.deepEqual(res, [{ n: 1, nInserted: 1, nModified: 0, ok: 1 }, { n: 1, nInserted: 0, nModified: 0, ok: 0, err: msg }])
+                            assert.deepEqual(await wo.select(), [rows[0]])
+                            continue
+                        }
+                        assert.deepEqual(await wo.select(), [stored, rows[0]])
+                        assert.deepEqual(await wo.select({ id: 'a' }), [stored])
+                    }
+                })
+            }
+        }
+
+        it('save of an existing row: a toJSON that does not keep the id leaves the row unchanged', async function() {
+            for (let opt of [{}, { merge: false }]) {
+                let wo = mk(newCl())
+                await wo.insert({ id: 'a', v: 0 })
+                let r = await wo.save(mkOwn({ id: 'other' }), opt)
+                assert.deepEqual([r[0].ok, r[0].nModified, r[0].err], [0, 0, 'can not save by data[0] whose toJSON does not keep the id'])
+                assert.deepEqual(await wo.select(), [{ id: 'a', v: 0 }])
+            }
+        })
+
+        it('a row that another program wrote under another key is not found by the id it holds', async function() {
+            let cl = newCl()
+            let raw = openRaw(cl)
+            await raw.put('a', { id: 'other', v: 1 })
+            let wo = mk(cl)
+            assert.deepEqual(await wo.select({ id: 'other' }), [])
+            assert.deepEqual(await wo.select({ id: 'a' }), [])
+            assert.deepEqual(await wo.selectByPk('a'), { id: 'other', v: 1 })
+            assert.deepEqual(await wo.select({ v: 1 }), [{ id: 'other', v: 1 }])
+        })
+
+        //長64以上之主鍵含U+0001～U+0004者, lmdb-js不跳脫該些字元, 可與較短之主鍵編碼為同一鍵, 走訪時亦還原為錯誤之鍵
+        let a62 = 'a'.repeat(62)
+        let msgCtl = 'invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[1].id]'
+        it('a long id with a control character is refused before anything is written', async function() {
+            let bads = [1, 2, 3, 4].flatMap((n) => {
+                let c = String.fromCharCode(n)
+                return [`${c}${'k'.repeat(63)}`, `${'k'.repeat(63)}${c}`, `${'k'.repeat(90)}${c}${'k'.repeat(90)}`]
+            })
+            for (let id of bads) {
+                let wo = mk(newCl())
+                let evs = listen(wo)
+                for (let fn of ['insert', 'insertBulk']) {
+                    await assert.rejects(wo[fn]([{ id: 'ok' }, { id }]), (e) => e.message === msgCtl)
+                }
+                assert.deepEqual(evs.map((v) => v[0]), ['error', 'error'])
+                for (let opt of [{}, { merge: false }, { autoInsert: false }]) {
+                    let r = await wo.save([{ id: 'ok' }, { id }], opt)
+                    assert.deepEqual([r[0].ok, r[1].ok, r[1].err], [1, 0, msgCtl])
+                }
+                assert.deepEqual(await wo.select(), [{ id: 'ok' }])
+            }
+        })
+
+        it('[對照] a shorter id with a control character, and a long id with other control characters, are stored as before', async function() {
+            let ids = [...[1, 2, 3, 4].map((n) => `${a62}${String.fromCharCode(n)}`), `${'k'.repeat(63)}\u0005`, `\u001f${'k'.repeat(80)}`, 'm'.repeat(64)]
+            let wo = mk(newCl())
+            assert.deepEqual(await wo.insert(ids.map((id) => ({ id, v: 1 }))), { n: ids.length, nInserted: ids.length, ok: 1 })
+            for (let id of ids) {
+                assert.deepEqual(await wo.selectByPk(id), { id, v: 1 })
+            }
+            assert.deepEqual(await wo.delAll({ v: 1 }), { n: ids.length, nDeleted: ids.length, ok: 1 })
+        })
+
+        it('selectByPk and del with an id of the same encoded key do not touch the row of the other id', async function() {
+            let t = `${a62}\u0001`
+            let s = `${a62}\u0004\u0001`
+            assert.equal(keyValueToBuffer(t).equals(keyValueToBuffer(s)), true)
+            let wo = mk(newCl())
+            await wo.insert({ id: t, v: 1 })
+            assert.equal(await wo.selectByPk(s), null)
+            assert.deepEqual(await wo.del({ id: s }), [{ n: 0, nDeleted: 0, ok: 1 }])
+            assert.deepEqual(await wo.selectByPk(t), { id: t, v: 1 })
+            assert.deepEqual(await wo.del({ id: t }), [{ n: 1, nDeleted: 1, ok: 1 }])
+        })
+
+        it('a row stored under such a long id by an earlier version can still be read and removed', async function() {
+            let id = `${a62}\u0004\u0001`
+            for (let remove of [(wo) => wo.del({ id }), (wo) => wo.delAll({ id })]) {
+                let cl = newCl()
+                await openRaw(cl).put(id, { id, v: 1 })
+                let wo = mk(cl)
+                assert.deepEqual(await wo.selectByPk(id), { id, v: 1 })
+                assert.deepEqual(await wo.select({ id }), [{ id, v: 1 }])
+                await remove(wo)
+                assert.deepEqual(await wo.select(), [])
+            }
+        })
 
         //相異之兩主鍵編碼為同一鍵者庫內只有一列: 兩者皆列於條件時只回傳一列, 次數亦為1
         it('two ids of the same encoded key return and delete the one row once', async function() {
@@ -535,8 +635,10 @@ describe('find-bypk', function() {
         //含U+0001～U+0004且長64以上之主鍵, lmdb-js走訪所得之鍵有誤: 以id刪除者不經走訪故刪得掉
         it('[修前紅] delAll by id deletes a row whose long id contains a control character', async function() {
             let id = `\u0002${'k'.repeat(80)}`
-            let wo = mk(newCl())
-            await wo.insert([{ id }, { id: 'b' }])
+            let cl = newCl()
+            await openRaw(cl).put(id, { id }) //本套件自此不再寫入此種主鍵, 以裸lmdb造出舊版所寫之列
+            let wo = mk(cl)
+            await wo.insert({ id: 'b' })
             assert.deepEqual(await wo.select({ id }), [{ id }])
             assert.deepEqual(await wo.delAll({ id }), { n: 1, nDeleted: 1, ok: 1 })
             assert.deepEqual(await wo.select(), [{ id: 'b' }])

@@ -1009,8 +1009,8 @@ describe('readable', function() {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
             //呼叫端給的值(12個站點、12次呼叫): isestr 4(opt.url、db、cl、selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口, 內含iseobj與isearr)、isobj 1(procPk之元素)
-            //內部值(13次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 1(mkMatch之資料庫列)、isarr 6(快取、結果、複製後之data 4處)
-            assert.deepStrictEqual(got, { isestr: 6, isbol: 3, iseobj: 4, isearr: 0, isobj: 2, isarr: 6 })
+            //內部值(15次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 6(快取、結果、複製後之data 4處)
+            assert.deepStrictEqual(got, { isestr: 6, isbol: 3, iseobj: 4, isearr: 0, isobj: 4, isarr: 6 })
             assert.strictEqual(count(/\bhasRows\(/g), 4)
         })
 

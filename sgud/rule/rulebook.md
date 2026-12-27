@@ -84,13 +84,26 @@
   - 長 64 以上且含 U+0001～U+0004 之主鍵: `delAll({ id })` 由回 `n: 0` 而列仍在,改為刪除(下列已知限制 ②).
   - 走訪途中之環境層錯誤(讀碼所得,未實測): lmdb-js 之 `getRange` 只建立錯誤而不拋(`node_modules/lmdb/read.js:788`),`get` 會拋(`read.js:139`),故以主鍵取列者較嚴;開始讀取時之錯誤(MDB_READERS_FULL)兩者皆 reject.
 - 已知限制:
-  - ① **鍵與列內 `id` 不同之列**之來源: 他方直接寫入;本套件之寫入函數存入者為 `toJSON` 所回傳且其 `id` 不同——`insert`、`insertBulk` 之類別實例,及 `insert`、`insertBulk`、`save` 之同時自有 `toJSON` 函數與自有 `constructor` 欄(非 `Object`)之物件.其餘寫入路徑(5 種 × 列之種類 4 種 × 主鍵 10 種,`save` 另加類別實例)皆相同.此種列於 `useCache` 為 true 之 `select` 仍以列內 `id` 查得到(讀整表)而 `delAll` 刪不到,為系列最低要求①(兩者命中相同)之例外.是否於寫入時拒絕待裁示.
-  - ② 長 64 以上且含 U+0001～U+0004 之主鍵,lmdb-js 3.5.12 之 `getRange` 還原之鍵有誤: 整表讀取之 `delAll`(他欄條件、無條件)刪不到該列而回 `n: 0`(2026-12-27 實測,本規則之前即如此).此種主鍵另可與較短之主鍵編碼為同一鍵(`ordered-binary` 於長 64 以上者不跳脫 U+0001～U+0004):兩者共用一列,`save` 其一即取代另一;例 62 個 `a` 接 U+0001,與 62 個 `a` 接 U+0004、U+0001.本規則以編碼後之位元組去除重複,故兩者皆列於 `$in` 時只回傳一列.是否於寫入時拒絕此種主鍵,見排程第 1684 項.
+  - ① **鍵與列內 `id` 不同之列**之來源: 他方直接寫入;1.0.126 以前之版本存入 `toJSON` 所回傳而其 `id` 不同者(其後由 R-ROWKEY-01 於寫入時拒絕).此種列於 `useCache` 為 true 之 `select` 仍以列內 `id` 查得到(讀整表)而 `delAll` 刪不到,為系列最低要求①(兩者命中相同)之例外.
+  - ② 長 64 以上且含 U+0001～U+0004 之主鍵,lmdb-js 3.5.12 之 `getRange` 還原之鍵有誤: 整表讀取之 `delAll`(他欄條件、無條件)刪不到該列而回 `n: 0`(2026-12-27 實測,本規則之前即如此).此種主鍵另可與較短之主鍵編碼為同一鍵(`ordered-binary` 於長 64 以上者不跳脫 U+0001～U+0004):兩者共用一列,`save` 其一即取代另一;例 62 個 `a` 接 U+0001,與 62 個 `a` 接 U+0004、U+0001.本規則以編碼後之位元組去除重複,故兩者皆列於 `$in` 時只回傳一列.此種主鍵已不得寫入(R-ROWKEY-01),餘下者為舊版所寫入之列.
   - ③ `$in` 達數千項者,耗時多在 mingo 逐項比對: 5,000 列 × 10,000 項為 1,106 ms(改前 3,590 ms),100 列 × 10,000 項為 62 ms(改前 45 ms).
 - 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `getFindPks\(|readByPks\(|readAll\(`,預期 5 處: `getData` 之 `getFindPks`、`readByPks`、`readAll` 各 1(`select` 所用),`delAll` 之 `getFindPks` 1 處、`readByPks` 與 `readAll` 同一行 1 處.
 - 站點全集與判準: `select`(經 `getData`)、`delAll` 已套;其餘讀取(`selectByPk`、`save`、`del`)收主鍵而非條件,不適用.
 - 變異(2026-12-27): 改動行之機械變異 60 項殺 58,存活 2 項為等價(`delAll` 傳給讀取函數之操作別只用於已關閉之訊息,而其 catch 一律改寫之);自訂變異(字串序、逐筆讓出、不重設讀交易、以主鍵取得者成為快取、`$or` 視同 `$and`、U+FFFD 亦以主鍵查找)6 項全殺.`readByPks` 內略過 `undefined` 之判斷拿掉後結果相同(條件必含 `id`,`undefined` 不會命中),保留以維持其回傳只含存在之列.
 - 測試: `test/unit-find-bypk.test.mjs`(82 案,修前紅 49、對照 33;案名標〔修前紅〕或〔對照〕;不讀整表以 `test/tools/spyReads.mjs` 計 `getRange`、`get` 之次數,不以耗時驗;1200 組隨機條件以 `useCache` 之實例〔一律整表〕為對照)、`test/unit-crossprocess.test.mjs` 1～3、28～32(他程序提交後立即讀取)、`test/unit-wellformed.test.mjs` 之清除路徑(U+FFFD).
+
+## R-ROWKEY-01 存入之列,其鍵與列內之 `id` 恆為一對一
+
+- 狀態: 已套(2026-12-27,晚於 1.0.126;排程第 1684 項).
+- 單一擁有者: `chkPkNew`(待寫入之主鍵)、`chkRowId`(待寫入之列)、`getValue`(以鍵讀取).
+- 規則:
+  1. **長 64 以上且含 U+0001～U+0004 之主鍵不得寫入**: 原因字串為 `string of 64 or more characters contains U+0001 to U+0004`,通道同其他無效主鍵(`insert`、`insertBulk` 整批 reject,`save` 該筆 `ok: 0`),先於任何寫入.依據: `ordered-binary` 於長 64(`0x40`)以上者不跳脫該些字元,可與較短之主鍵編碼為同一鍵;例 62 個 `a` 接 U+0001,與 62 個 `a` 接 U+0004、U+0001.單一主鍵是否真的相撞無從於寫入時得知,故整類拒絕.
+  2. **讀取與刪除不套規則 1**: `selectByPk`、`del` 用 `chkPk`,令舊版所寫入者仍可讀取與刪除;惟 `getValue` 對含該些字元之主鍵另核對列內之 `id`,為他列者視為未命中,不得回傳或刪除他列.
+  3. **實際存入之列須有自有之 `id` 且等於其鍵**: 不符者只來自 `toJSON` 之回傳值(`insert`、`insertBulk` 之類別實例,與三個寫入函數之自有 `toJSON` 函數且自有 `constructor` 欄之物件).訊息 `can not <入口> by data[k] whose toJSON does not keep the id`;`insert`、`insertBulk` 整批 reject 且不寫入任何一筆,`save` 該筆 `ok: 0` 而原列不變.
+  4. **檢查者即寫入者**: `toJSON` 每列只呼叫一次以取得待寫入之列,`chkRowId` 檢查之物件即交給 `client.put` 者;不得另行呼叫 `toStored` 再檢查(兩次之回傳值可不同).
+- 已知限制: 舊版已寫入之長主鍵之列,與其編碼相同之較短主鍵 `save` 或 `insert` 時仍視為已存在;清除該列後即無此情形.他方直接寫入之列不在本規則.
+- 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `chkPkNew\(|chkRowId\(|hasCtl\(`,預期 `chkPkNew(` 呼叫 1(`getWellFormedMsg`)、`chkRowId(` 呼叫 3(`procWritable`、`save` 之更新與插入)、`hasCtl(` 呼叫 2(`chkPkNew`、`getValue`);`client\.put\(` 4 處皆寫入經 `chkRowId` 者.
+- 測試: `test/unit-find-bypk.test.mjs`(`toJSON` 之回傳值 9 種 × 三個寫入函數 × 兩種物件;長主鍵 12 種 × 三個寫入函數;較短者與含他種控制字元者照常之對照;同鍵之 `selectByPk`、`del`;舊列之讀取與清除).改前 8 案為紅.
 
 ## R-CLOSE-01 close() 之後(含進行中)之操作一律 reject,不得與查無同形
 
@@ -417,7 +430,8 @@
 
 ## 〈破壞性變更紀錄〉
 
-- 2026-12-27(排程第 1625 項,lm1625,R-PKFIND-01;晚於 1.0.125;不設過渡期;README〈破壞性變更: conditions that name the `id`〉)——`select`、`delAll` 之條件以字串限定 `id` 者改為只讀取該些主鍵之列,回傳形狀、次序、事件不變,惟: ① 鍵與列內 `id` 不同之列(他方直接寫入,或存入 `toJSON` 所回傳之另一 `id` 者)不再能以列內之 `id` 查得或刪除;② 他列無法解碼時不再整批 reject;③ 長 64 以上且含 U+0001～U+0004 之主鍵,`delAll({ id })` 由回 `n: 0` 而列仍在改為刪除.
+- 2026-12-27(排程第 1684、1687 項,R-ROWKEY-01、R-VIEWBYTES-01 規則 3;晚於 1.0.126;不設過渡期;README〈破壞性變更: rows that do not keep their `id`〉)——① 長 64 以上且含 U+0001～U+0004 之主鍵,由照常寫入改為拒絕;② `toJSON` 之回傳值不含原 `id` 者,由存入改為拒絕;③ `selectByPk`、`del` 不再回傳或刪除編碼相同之他列.另修正打包後之 `dist` 內 `Buffer` 與呼叫端、快取共用記憶體(非破壞性).
+- 2026-12-27(排程第 1625 項,lm1625,R-PKFIND-01;1.0.126;不設過渡期;README〈破壞性變更: conditions that name the `id`〉)——`select`、`delAll` 之條件以字串限定 `id` 者改為只讀取該些主鍵之列,回傳形狀、次序、事件不變,惟: ① 鍵與列內 `id` 不同之列(他方直接寫入,或存入 `toJSON` 所回傳之另一 `id` 者)不再能以列內之 `id` 查得或刪除;② 他列無法解碼時不再整批 reject;③ 長 64 以上且含 U+0001～U+0004 之主鍵,`delAll({ id })` 由回 `n: 0` 而列仍在改為刪除.
 - 2026-12-26(R-MERGETYPE-01 改寫、R-VIEWBYTES-01 增訂,見 `rulebook_row.md`;晚於 1.0.124;不設過渡期;README〈破壞性變更〉該版之節)——① `save` 預設(未給 `merge` 或不為 `false`)更新既有之列,有給之欄以新值整個取代,不分純量、陣列、物件(原同為一般物件或同為陣列者往內合併,同日稍早之 R-MERGETYPE-01 亦然):只給物件欄之部分鍵者,其餘鍵不再保留且不報錯,須先讀出再整欄寫回;陣列縮短或置空者如實存入並計為變更.② 給了之欄其值內之 `undefined` 不再保留庫內同名之巢狀鍵或陣列元素.③ 自有鍵 `__proto__` 之值為物件或陣列者,更新既有之列時如實存入,讀回之鍵名同插入(`__proto_`;原不存入).④ `SharedArrayBuffer` 以位元組存入,讀回為 `Buffer`(原存為 `{}`).⑤ 任一筆含 `Blob`(含 `File`)者 `insert`、`insertBulk`、`save` 整批 `reject`(原存為 `{}` 而不報錯).`option.merge` 為 `false` 之整筆覆寫不變.
 - 2026-12-26(R-MERGETYPE-01、R-VIEWBYTES-01,見 `rulebook_row.md`;晚於 1.0.123;不設過渡期;README〈破壞性變更: binary values, and `save` with a different kind of value〉)——① 型別陣列、`DataView` 以位元組存入,讀回為 `Buffer`;`BigInt64Array`、`BigUint64Array` 由拒絕改為接受.② `save` 更新既有之列,庫內值與新值不是同一類者以新值整個取代(原保留舊值或混入舊值).③ 二進位值與帶 `toJSON` 之物件,存入後之內容相同者 `nModified: 0`(原恆回 1 者:`ArrayBuffer`、陣列內之 `Uint8Array` 與 `Buffer`、`URL` 等).
 - 2026-12-26(R-ROWUNIT-01、R-UNDEF-01、R-EMPTYROW-01、R-EMPTYOPT-01,見 `rulebook_row.md`;晚於 1.0.123;w-orm 系列一致,不設過渡期;README〈破壞性變更: rows and fields that are not given〉)——① 同一物件於一批內出現多次而未帶主鍵者各自補主鍵(原 `insert` 只寫一筆、`insertBulk` 整批 reject、`save` 只存一筆);同一物件既為某列又為他列之欄值者,欄值不再被補 `id`.② 值為 `undefined` 之欄不存入(原存成值為 `undefined` 之鍵,陣列內者讀回 `undefined`),陣列內者存為 `null`;`save` 不計為變更(原庫內沒有該欄者回 `nModified: 1` 並寫入該鍵).③ `[{}]` 為一列沒有主鍵之資料(原視為無數據).④ `save` 無數據時 `option` 讀取即拋錯者整批 reject(原回 `[]`).

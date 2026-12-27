@@ -106,6 +106,8 @@ select與delAll之條件於最上層(或最上層$and之任一項)以字串限�
 U+FFFD本身與成對代理(emoji等)為良構，照常接受。既有資料不遷移，檢出與清除法見README。</li>
 </ol>
 <p>主鍵(id)之未帶與給了(w-orm系列規則，R-PKGIVEN-01): 只有id為undefined、null、空字串(含鍵不存在)視為未帶，autoGenPk為true時自動產生，為false時整批reject(can not &lt;入口&gt; by data[k] without valid id when autoGenPk is false)；
+長64以上且含U+0001～U+0004者不可寫入(可與另一較短之主鍵編碼為同一鍵)，訊息為invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[k].id]，讀取與刪除不受限；
+實際存入之列(insert、insertBulk之類別實例存其toJSON之回傳值)須保有同一id，否則拒絕，訊息為can not &lt;入口&gt; by data[k] whose toJSON does not keep the id；
 給了而非字串(數字、布林、物件、陣列、String包裝物件、Symbol、BigInt、函數、Date等)者一律拒絕，訊息為固定詞彙invalid id: not a string at <a href="%E4%B8%8D%E5%9B%9E%E9%A1%AF%E5%80%BC">data[k].id</a>，不得靜默替換為新主鍵，且不隨autoGenPk改變：
 insert與insertBulk整批reject(error事件恰一次，不寫入任何一筆)、save與del該筆ok為0並附err、selectByPk回null(不reject、不發事件)。</p>
 <p>主鍵只認自有可列舉之資料屬性(w-orm系列規則，R-PKOWN-01): 資料列之id為繼承(原型鏈上，如Object.create({ id })或類別原型上之getter、資料屬性，不論繼承值為字串、數字或物件)或自有不可列舉者，視為未帶：
@@ -143,7 +145,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line123">line 123</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line125">line 125</a>
     </li></ul></dd>
     
 
@@ -668,7 +670,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1847">line 1847</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1883">line 1883</a>
     </li></ul></dd>
     
 
@@ -953,7 +955,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1493">line 1493</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1529">line 1529</a>
     </li></ul></dd>
     
 
@@ -1138,7 +1140,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1695">line 1695</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1731">line 1731</a>
     </li></ul></dd>
     
 
@@ -1316,7 +1318,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line908">line 908</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line944">line 944</a>
     </li></ul></dd>
     
 
@@ -1607,7 +1609,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1055">line 1055</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1091">line 1091</a>
     </li></ul></dd>
     
 
@@ -1773,7 +1775,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1188">line 1188</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1224">line 1224</a>
     </li></ul></dd>
     
 
@@ -2101,14 +2103,14 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 回傳之列與次序不因讀取範圍而異(次序為主鍵經LMDB鍵編碼後之位元組序，非$in之給定次序；$in內重複之主鍵只回傳一列)，惟有兩點:</p>
 <ol>
 <li>只讀取給定主鍵之列者，他列無法解碼時不受影響；讀取整表者整批reject。</li>
-<li>只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或insert、insertBulk之列為toJSON回傳另一id之物件)不能以其列內id查得，須以其他欄位為條件。</li>
+<li>只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或1.0.126以前存入toJSON所回傳之另一id者)不能以其列內id查得，須以其他欄位為條件。</li>
 </ol></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line771">line 771</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line807">line 807</a>
     </li></ul></dd>
     
 
@@ -2287,7 +2289,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line843">line 843</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line879">line 879</a>
     </li></ul></dd>
     
 
@@ -2444,7 +2446,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 11:13:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 12:53:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

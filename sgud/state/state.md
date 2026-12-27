@@ -3,8 +3,9 @@
 本檔只記現況,不寫過程(過程見 `sgud/exp/experience.md`);各功能之規則與盤點指令見 `sgud/rule/rulebook.md`.
 
 - 本輪(ol1534,2026-12-24;排程第 1534、1518、1215、1347 項屬本套件之部分): `delAll` 於同一寫交易內再判條件才刪、全有全無;`del` 之 `nDeleted` 依實際刪除;`save` 只存自有可列舉欄位;`option.autoInsert` 只有嚴格 `false` 才關閉;`backup` 目標之實際位置改用 wsemi `fsRealPath`(懸空連結亦擋).皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.歷輪紀錄見 `state_rounds_20261224.md`.
-- 版號與依賴: `package.json` 為 1.0.125;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.127`.`dist/`、`docs/` 於發布時產製.
-- 最近一次驗證(lm1625,2026-12-27,條件以字串限定主鍵者只讀取該些列,晚於 1.0.125): `npm test` 為 **4846 passing / 211 pending / 0 failing**;`unit-find-bypk`、`unit-crossprocess` 於 wsemi 1.9.128 為 114 passing.改前改後對拍: `select` 4,200 組、`delAll` 420 組 0 處不同(不含 README 所載之三項差異).變異與修前紅見帳本 R-PKFIND-01.外審 1 項(相異之兩主鍵編碼為同一鍵時重複回傳)已修並增 1 案;只於 Windows 實測.
+- 版號與依賴: `package.json` 為 1.0.126;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.127`.`dist/`、`docs/` 於發布時產製.
+- 最近一次驗證(2026-12-27,主控,第 1684、1687 項,晚於 1.0.126): lmd-1238: `npm test` 為 **4857 passing / 211 pending / 0 failing**;eslint 只有既有之 1 項.獨立驗收: `select` 12,000 組、`delAll` 1,200 組與自寫之判定 0 處不符.複製速度: 2 萬列 32 → 36 毫秒;含大型 `Buffer` 者大幅變快(20 列各 1 MB 為 6 毫秒,原 2 列即 313 毫秒).以改動後之 `src` 試跑五個下游(資料管線與四個知識套件)全數通過,失敗 0.逐行改壞 22 項,抓到 21 項,餘 1 項(列內 `id` 為繼承者)補案後亦抓到.本輪無外審.
+- 前次驗證(lm1625,2026-12-27,條件以字串限定主鍵者只讀取該些列,晚於 1.0.125): `npm test` 為 **4846 passing / 211 pending / 0 failing**;`unit-find-bypk`、`unit-crossprocess` 於 wsemi 1.9.128 為 114 passing.改前改後對拍: `select` 4,200 組、`delAll` 420 組 0 處不同(不含 README 所載之三項差異).變異與修前紅見帳本 R-PKFIND-01.外審 1 項(相異之兩主鍵編碼為同一鍵時重複回傳)已修並增 1 案;只於 Windows 實測.
 - 前次驗證(2026-12-26,`save` 以給了之欄整個取代、`SharedArrayBuffer` 以位元組存入、`Blob` 整批拒絕,晚於 1.0.124): 2026-12-27 改內容比對後 `npm test` 為 **4758 passing / 211 pending / 0 failing**.改前改後比對: 預設 5156 組新舊值中 327 組不同(有給之欄為陣列或物件而缺庫內內容者),17 組只差鍵序,餘 4812 組、`merge: false` 5156 組與 225 段操作序列 0 處不同.變異見 `rulebook_row.md`.
 - 前次驗證(2026-12-26,主控,`package.json` 為 1.0.123,`wsemi ^1.9.127`): 全套 **4710 passing / 211 pending / 0 failing**;`unit-backup` 之保留裝置名一案改為安裝之 wsemi 為 1.9.128 以上才執行,較舊者計入 pending.
 - 前次驗證(2026-12-26,輸入之列五條規則與 `save` 之合併、二進位值二條規則,晚於 1.0.123): 全套 **4711 passing / 210 pending / 0 failing**(以 wsemi 1.9.128 之編譯複本代換);wsemi 1.9.127 為 4710 passing、1 failing,紅者為 `unit-backup` 之保留裝置名(期望屬 1.9.128,改前 `src` 同樣為紅).改前改後比對: 五條規則 14642 案 0 處不同;二條規則 14846 案中 88 案不同,逐類核對皆為該二條規則所定者.變異見 `rulebook_row.md`;`src` 與改動之測試檔 eslint 0 錯誤.
@@ -18,6 +19,8 @@
 | 基本讀寫(select、selectByPk、insert、insertBulk、save、del、delAll)、`useCache`、`autoGenPk` | 已套 | R-WRITE-01、R-WRITE-02 | `unit-basic`、`unit-cache`、`unit-autogenpk`、`unit-insert`、`unit-insertbulk`、`unit-save`、`unit-del`、`unit-delall`、`unit-returnlist`、`unit-writeerror`、`unit-multiinstance` |
 | 讀取可見他方提交(跨程序、同程序多實例) | 已套 | R-READ-01 | `unit-crossprocess`、`unit-multiinstance`、`unit-concurrency`、`unit-readerror` |
 | `select`、`delAll` 之條件以字串限定 `id` 者(等值、`$eq`、`$in`,含最上層 `$and` 之任一項)只讀取該些主鍵之列;其餘條件與 `useCache` 之 `select` 讀取整表 | 已套(2026-12-27,晚於 1.0.125) | R-PKFIND-01 | `unit-find-bypk`、`unit-crossprocess`(工具 `test/tools/spyReads.mjs`) |
+| 存入之列其鍵與列內 `id` 一對一: 長 64 以上且含 U+0001～U+0004 之主鍵、`toJSON` 不含原 `id` 者於寫入時拒絕 | 已套(2026-12-27,晚於 1.0.126) | R-ROWKEY-01 | `unit-find-bypk` |
+| 位元組值不與呼叫端、快取共用記憶體(含打包後之 `dist`) | 已套(2026-12-27,`Buffer` 於 `dist` 之部分晚於 1.0.126) | R-VIEWBYTES-01 規則 3(`rulebook_row.md`) | `unit-bufcopy`、`unit-rowfuncs` |
 | 讀取失敗不回報為「查無」 | 已套 | R-READ-02 | `unit-readerror` |
 | 主鍵超過 lmdb 鍵長上限之讀取側未命中 | 已套 | R-READ-03 | `unit-writeerror` |
 | `close()` 後(含進行中)之操作 reject | 已套 | R-CLOSE-01 | `unit-closed` |

@@ -76,7 +76,7 @@ import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
-import cloneRows from './cloneRows.mjs'
+import cloneRows, { cloneData } from './cloneRows.mjs'
 import hasRows from './hasRows.mjs'
 import dropUndefined from './dropUndefined.mjs'
 import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
@@ -120,6 +120,8 @@ import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
  * U+FFFD本身與成對代理(emoji等)為良構，照常接受。既有資料不遷移，檢出與清除法見README。
  *
  * 主鍵(id)之未帶與給了(w-orm系列規則，R-PKGIVEN-01): 只有id為undefined、null、空字串(含鍵不存在)視為未帶，autoGenPk為true時自動產生，為false時整批reject(can not &lt;入口> by data[k] without valid id when autoGenPk is false)；
+ * 長64以上且含U+0001～U+0004者不可寫入(可與另一較短之主鍵編碼為同一鍵)，訊息為invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[k].id]，讀取與刪除不受限；
+ * 實際存入之列(insert、insertBulk之類別實例存其toJSON之回傳值)須保有同一id，否則拒絕，訊息為can not &lt;入口> by data[k] whose toJSON does not keep the id；
  * 給了而非字串(數字、布林、物件、陣列、String包裝物件、Symbol、BigInt、函數、Date等)者一律拒絕，訊息為固定詞彙invalid id: not a string at [data[k].id](不回顯值)，不得靜默替換為新主鍵，且不隨autoGenPk改變：
  * insert與insertBulk整批reject(error事件恰一次，不寫入任何一筆)、save與del該筆ok為0並附err、selectByPk回null(不reject、不發事件)。
  *
@@ -410,7 +412,7 @@ function WOrmLmdb(opt = {}) {
 
         //check
         if (useCache &amp;&amp; isarr(_cache)) {
-            return cloneDeep(_cache) //與外部使用數據脫勾
+            return cloneData(_cache) //與外部使用數據脫勾, 含位元組值
         }
 
         //pks, 快取須為全表數據, 故開啟useCache者不以主鍵取列
@@ -424,7 +426,7 @@ function WOrmLmdb(opt = {}) {
 
         if (useCache) {
             _cache = ltdt
-            return cloneDeep(ltdt) //與外部使用數據脫勾
+            return cloneData(ltdt) //與外部使用數據脫勾, 含位元組值
         }
         return ltdt
     }
@@ -667,6 +669,23 @@ function WOrmLmdb(opt = {}) {
         return chkOrmStr(id)
     }
 
+    //hasCtl, 是否含U+0001～U+0004
+    let ctls = [1, 2, 3, 4].map((n) => String.fromCharCode(n))
+    let hasCtl = (id) => {
+        return ctls.some((c) => id.includes(c))
+    }
+
+    //chkPkNew, 待寫入之主鍵之檢核, 除chkPk者外, 另拒絕長64以上而含U+0001～U+0004者(R-ROWKEY-01):
+    //lmdb-js之鍵編碼(ordered-binary)於長64以上者不跳脫該些字元, 可與另一較短之主鍵編碼為同一鍵而取代其列, 走訪時亦還原為錯誤之鍵;
+    //selectByPk與del不用本檢核, 令舊版所寫入者仍可讀取與刪除
+    let chkPkNew = (id) => {
+        let r = chkPk(id)
+        if (r === null &amp;&amp; id.length >= 64 &amp;&amp; hasCtl(id)) {
+            return 'string of 64 or more characters contains U+0001 to U+0004'
+        }
+        return r
+    }
+
     //getWellFormedMsg, 檢核第k筆之主鍵與資料, 回傳null(合格)或錯誤訊息; 訊息為固定詞彙而不回顯值, 路徑含批次索引(單一物件呼叫之索引為data[0]),
     //與wsemi之cvOrmFind及案例表同詞彙:
     //  invalid id: &lt;原因> at [data[&lt;k>].id]
@@ -675,7 +694,7 @@ function WOrmLmdb(opt = {}) {
     //2.同一筆主鍵先於資料; 資料(chkOrmData)檢鍵名與字串值(含巢狀物件、陣列、Map、Set、Error與RegExp之文字)之孤立代理字元, 值與鍵名之NUL不拒
     //3.不隨autoGenPk改變: 如實存放性檢核, 非格式偏好(同keyFits)
     let getWellFormedMsg = (v, k) => {
-        let r = chkPk(getIdIn(v))
+        let r = chkPkNew(getIdIn(v))
         if (r !== null) {
             return `invalid id: ${r} at [data[${k}].id]`
         }
@@ -718,6 +737,15 @@ function WOrmLmdb(opt = {}) {
         return viewsToBytes(dropUndefined(v))
     }
 
+    //chkRowId, row為第k筆實際寫入之列(見toStored), 其id與主鍵不同(含沒有自有之id)者拋錯, 否則回傳row(R-ROWKEY-01): 不同者存入後不能以列內之id查得,
+    //來源為toJSON所回傳者: insert與insertBulk之類別實例, 與三個寫入函數之自有toJSON函數且自有constructor欄之物件
+    let chkRowId = (row, id, fnName, k) => {
+        if (!isobj(row) || !isOwnPk(row) || row.id !== id) {
+            throw mkErr(`can not ${fnName} by data[${k}] whose toJSON does not keep the id`)
+        }
+        return row
+    }
+
     //getBlobMsg, 第k筆含Blob之整批性錯誤之訊息(R-VIEWBYTES-01), 固定詞彙而不回顯值, 供insert、insertBulk與save共用
     let getBlobMsg = (fnName, k) => {
         return `can not ${fnName} by data[${k}] which contains a Blob`
@@ -744,7 +772,8 @@ function WOrmLmdb(opt = {}) {
     //  該批次於關閉後啟動寫入而拋出未捕捉例外, 行程崩潰
     //2.數據須可被編碼(如Symbol、超出64位元之BigInt、循環參照不可編碼): 編碼同樣於寫入呼叫內同步執行, 理由同上; 不得含Blob, 編碼器會存為空物件而不報錯
     //訊息以lmdb或編碼器之原訊息為後綴, 與lmdb原本拋出者一致而可辨識
-    //回傳各筆實際寫入之列(見toStored), 檢查與寫入皆用同一份; 輸入之data不被改寫, 供事件使用; 主鍵一律取自data(列之toJSON所回者可不含主鍵)
+    //3.列之id須與主鍵相同(見chkRowId)
+    //回傳各筆實際寫入之列, 檢查與寫入皆用同一份; 輸入之data不被改寫, 供事件使用
     let procWritable = (data, fnName) => {
         return map(data, function(v, k) {
             if (!keyFits(v.id)) {
@@ -762,7 +791,7 @@ function WOrmLmdb(opt = {}) {
                 //訊息後綴為編碼器之原訊息(外來值), 經diag.mask後與固定前綴組成本套件之錯誤
                 throw mkErr(`can not ${fnName} by data[${k}], ${outMsg(err)}`)
             }
-            return row
+            return chkRowId(row, v.id, fnName, k)
         })
     }
 
@@ -797,7 +826,14 @@ function WOrmLmdb(opt = {}) {
             return undefined
         }
 
-        return client.get(key)
+        let v = client.get(key)
+
+        //含U+0001～U+0004之主鍵可與另一主鍵編碼為同一鍵(見chkPkNew), 所得為他列者視為未命中
+        if (hasCtl(key) &amp;&amp; isobj(v) &amp;&amp; v.id !== key) {
+            return undefined
+        }
+
+        return v
     }
 
     /**
@@ -809,7 +845,7 @@ function WOrmLmdb(opt = {}) {
      * 其餘條件(未限定id、id只在$or內、$ne、$gt等)與id含U+FFFD者，以及useCache為true而尚無快取時，讀取整表。
      * 回傳之列與次序不因讀取範圍而異(次序為主鍵經LMDB鍵編碼後之位元組序，非$in之給定次序；$in內重複之主鍵只回傳一列)，惟有兩點:
      * 1. 只讀取給定主鍵之列者，他列無法解碼時不受影響；讀取整表者整批reject。
-     * 2. 只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或insert、insertBulk之列為toJSON回傳另一id之物件)不能以其列內id查得，須以其他欄位為條件。
+     * 2. 只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或1.0.126以前存入toJSON所回傳之另一id者)不能以其列內id查得，須以其他欄位為條件。
      *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入查詢條件物件(系列白名單，規則同delAll之第1-3點); 未給、undefined或{}回傳全部數據; 非條件物件或白名單外運算子整批reject
@@ -1397,8 +1433,8 @@ function WOrmLmdb(opt = {}) {
                             else {
                                 //寫入後與現值不同須更新
 
-                                //put, 經toStored
-                                client.put(v.id, toStored(vm))
+                                //put, 經toStored與chkRowId
+                                client.put(v.id, chkRowId(toStored(vm), v.id, 'save', k))
 
                                 updated = true
                             }
@@ -1407,8 +1443,8 @@ function WOrmLmdb(opt = {}) {
                             //內容不存在, 若autoInsert則須插入
                             if (autoInsert) {
 
-                                //put, 經toStored
-                                client.put(v.id, toStored(vo))
+                                //put, 經toStored與chkRowId
+                                client.put(v.id, chkRowId(toStored(vo), v.id, 'save', k))
 
                                 inserted = true
                             }
@@ -2074,7 +2110,7 @@ export default WOrmLmdb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 11:13:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 12:53:28 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

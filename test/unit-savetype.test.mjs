@@ -496,7 +496,7 @@ describe('unit-savetype', function() {
             assert.deepEqual(c.evs.map((v) => v[2][0].f), [new Float64Array([1, 2]), new Float64Array([1, 3])])
         })
 
-        it('a row whose class has toJSON: stored under its own key', async function() {
+        it('a row whose class has toJSON: what it returns is stored, with bytes converted', async function() {
             let c = mk()
             class Row {
                 constructor() {
@@ -505,14 +505,15 @@ describe('unit-savetype', function() {
                 }
 
                 toJSON() {
-                    return { x: new Float64Array([1.5]) }
+                    return { id: this.id, x: new Float64Array([1.5]) }
                 }
             }
             assert.deepEqual(await c.wo.insert(new Row()), { n: 1, nInserted: 1, ok: 1 })
             assert.deepEqual(await c.wo.insertBulk(Object.assign(new Row(), { id: 'b' })), { n: 1, nInserted: 1, ok: 1 })
             await c.wo.close()
             let db = openRaw(`c${nCase}`)
-            assert.deepEqual([...db.getRange()].map(({ key, value }) => [key, value]), [['a', { x: bytes(new Float64Array([1.5])) }], ['b', { x: bytes(new Float64Array([1.5])) }]])
+            let x = bytes(new Float64Array([1.5]))
+            assert.deepEqual([...db.getRange()].map(({ key, value }) => [key, value]), [['a', { id: 'a', x }], ['b', { id: 'b', x }]])
             await db.close()
         })
 

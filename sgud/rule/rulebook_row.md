@@ -121,8 +121,8 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 
 1. 型別陣列(`Buffer`、`Uint8Array` 以外)、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 於編碼前換為同一段記憶體之位元組(`Buffer.from(v.buffer, v.byteOffset, v.byteLength)`,後二者為 `Buffer.from(v)`),讀回為 `Buffer`,位元組數與內容與原值相同;不論深度.
 2. `insert`、`insertBulk`、`save`(預設與 `merge: false`)寫入者與「內容相同」之比對皆用轉換後之值(`toStored`),同值再存 `nModified` 為 0.
-3. 轉換後之 `Buffer` 與複本共用記憶體而不再複製,故複製輸入時各型別陣列與 `SharedArrayBuffer` 皆須真正複製(`cloneRows`;長度為 0 之 `SharedArrayBuffer` 其 `slice` 會拋錯,不得用之),呼叫後改動原值不影響存入者.
-4. 主鍵取自轉換前之列:列之 `toJSON` 所回者可不含主鍵.
+3. 轉換後之 `Buffer` 與複本共用記憶體而不再複製,故複製輸入時各種位元組值皆須真正複製(`cloneRows`、`cloneData`),呼叫後改動原值不影響存入者;`useCache` 之快取交出時亦同,改動查詢所得之列不影響其後之查詢.不得以 `slice` 複製:`Buffer` 者與原值共用記憶體,長度為 0 之 `SharedArrayBuffer` 者拋錯.**不得只靠 `cloneDeep`**:其不複製 `BigInt64Array`、`BigUint64Array`、`Float16Array`、`SharedArrayBuffer`;打包後之 `dist` 內另以 `buffer.slice()` 複製 `Buffer`(lodash 依有無 `exports` 與 `module` 判定),直接使用 `src` 時則不然,故測試須含打包後之條件(`test/unit-bufcopy.test.mjs`).
+4. 主鍵取自轉換前之列;列之 `toJSON` 所回者須含同一主鍵(R-ROWKEY-01).
 5. 轉換之走訪須與編碼器之分派一致;編碼器改版或開啟 `moreTypes`、`structuredClone` 等選項時須重新核對.
 6. `Blob`(含 `File`)之內容只能非同步取得,編碼器會存為 `{}` 而不報錯,故 `insert`、`insertBulk`、`save`(預設與 `merge: false`)任一筆含之者,不論深度,整批 `reject` 且不寫入任何一筆,訊息為 `can not <入口> by data[k] which contains a Blob`,`error` 事件恰一次.`save` 於任何寫入之前檢查全部之列(`procBlob`),不得降為該筆 `ok: 0`;其他無法編碼者仍依 R-WRITE-02 只影響該筆.
 7. 帶 `toJSON` 之 `Blob` 子類別存其回傳值,不拒絕;原型上之欄位不存入,亦不檢查.

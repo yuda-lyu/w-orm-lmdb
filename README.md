@@ -81,7 +81,9 @@ A primary key (`id`) may take at most 1978 bytes once encoded as an LMDB key: it
 
 `save` handles a row whose key is too long, or whose value cannot be serialized, as a failure of that row only: that row gets `ok: 0` with `err`, and the other rows are saved. A row that is not an object, or that holds a `Blob`, rejects the whole call of `save` too. `selectByPk`, `del` and the lookups inside `save` treat a key that is too long as not found, because such a key cannot exist.
 
-Do not use an `id` that has 64 or more characters and contains one of the control characters U+0001 to U+0004. `lmdb-js` can encode it to the same key as a different, shorter `id`; the two then share one row, and saving one replaces the other.
+An `id` that has 64 or more characters and contains one of the control characters U+0001 to U+0004 is refused: `insert` and `insertBulk` reject the whole call, `save` gives `ok: 0` for that row, with `invalid id: string of 64 or more characters contains U+0001 to U+0004 at [data[1].id]`. `lmdb-js` can encode such an `id` to the same key as a different, shorter one, and saving one would replace the row of the other. `selectByPk`, `select`, `del` and `delAll({ id })` still accept such an `id`, so rows of earlier versions can be read and removed.
+
+The stored row must keep the `id` it is stored under. Where a `toJSON` decides what is stored (see "Binary values" and "Conditions that name the `id` read only those rows"), a result without that `id` is refused: `can not insert by data[1] whose toJSON does not keep the id`; in `save` only that row fails.
 
 ### Consistent backup: `backup(fpTar, { compact })` (一致性備份)
 
@@ -104,14 +106,30 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
 
+### Breaking changes (破壞性變更: rows that do not keep their `id`)
+
+Applies to the release after 1.0.126. There is no transition period and no option for the old behavior.
+
+- **An `id` of 64 or more characters that contains one of U+0001 to U+0004 can no longer be written**
+    - Before: it was stored. It could share one key with a shorter `id`, and saving one replaced the row of the other.
+    - Now: `insert` and `insertBulk` reject, and `save` gives `ok: 0` for that row.
+    - What to do: use another `id`. For an existing row, read it, remove it with `del` or `delAll({ id })`, and insert it under the new `id`.
+- **A row object whose `toJSON` does not return its `id` can no longer be written**
+    - Before: what `toJSON` returned was stored under the key of the original `id`, so `select({ id })` could not find the row.
+    - Now: `insert` and `insertBulk` reject, and `save` gives `ok: 0` for that row.
+    - Affected: `insert` and `insertBulk` of an instance of a class that has a `toJSON`, and all three functions for an object that has both its own `toJSON` function and its own field named `constructor`.
+    - What to do: include the `id` in what `toJSON` returns, or pass a plain object.
+- **`selectByPk` and `del` no longer return or delete the row of another `id` that has the same encoded key**
+    - What to do: nothing.
+
 ### Breaking changes (破壞性變更: conditions that name the `id`)
 
-Applies to the release after 1.0.125. There is no transition period and no option for the old behavior. The current rules are under "Conditions that name the `id` read only those rows" below.
+Applies to 1.0.126. There is no transition period and no option for the old behavior. The current rules are under "Conditions that name the `id` read only those rows" below.
 
 - **A row whose key differs from its `id` field is no longer found by that `id`**
     - Before: `select({ id })` and `delAll({ id })` read the whole table and compared the `id` field.
     - Now: they look the row up by key, as `selectByPk`, `save` and `del` always did, so such a row is not found.
-    - Affected: rows that another program wrote straight into LMDB under another key, and rows that this package stored from an object whose `toJSON` returns another `id`. Rows stored from objects without a `toJSON` are not affected.
+    - Affected: rows that another program wrote straight into LMDB under another key, and rows that version 1.0.126 or older stored from an object whose `toJSON` returns another `id`. Rows stored from objects without a `toJSON` are not affected.
     - What to do: use a condition on another field, or write the row again under its own `id`.
 - **A row that cannot be decoded no longer fails a call that names other rows**
     - Before: one such row anywhere in the table made `select({ id: 'a' })` and `delAll({ id: 'a' })` reject.
@@ -358,7 +376,7 @@ With thousands of ids in `$in`, comparing them takes most of the time: 10,000 id
 
 Limitations:
 
-- A row is found by its key, not by its `id` field. The two are the same for every row that this package stores, except for a row object whose `toJSON` returns another `id`: `insert` and `insertBulk` store what the `toJSON` of a class instance returns, and `insert`, `insertBulk` and `save` do so for an object that has both its own `toJSON` function and its own field named `constructor`. Such a row, or one that another program wrote straight into LMDB under another key, is not found by the `id` it holds (`select` with `useCache: true` works on the whole table and still finds it, `delAll` does not). Use a condition on another field.
+- A row is found by its key, not by its `id` field. The two are the same for every row that this package stores. They can differ in a row that another program wrote straight into LMDB under another key, and in a row that version 1.0.126 or older stored from an object whose `toJSON` returns another `id`. Such a row is not found by the `id` it holds (`select` with `useCache: true` works on the whole table and still finds it, `delAll` does not). Use a condition on another field.
 - A row that cannot be decoded makes the call reject only when the condition names it. A condition that reads the whole table rejects whenever any row cannot be decoded.
 
 ### Breaking changes (破壞性變更: condition whitelist)
