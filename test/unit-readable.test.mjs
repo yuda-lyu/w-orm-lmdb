@@ -217,9 +217,9 @@ describe('readable', function() {
             }
         }
 
-        //元素讀取後才變為不可讀(複製後之型別標籤讀取拋錯): procPk之isobj回false, 以chkReadable分辨, 不誤報為「非物件」
+        //元素於複製時才變為不可讀(其後之型別標籤讀取拋錯): 複製後不再讀取標籤, 照常存入自有欄位(R-OWNDATA-01)
         for (let api of ['insert', 'insertBulk', 'save']) {
-            it(`${api}: an element whose type tag becomes unreadable after the copy is reported as unreadable, not as non-object`, async function() {
+            it(`${api}: an element whose type tag becomes unreadable during the copy is stored, its tag is not read again`, async function() {
                 await withWo(async(wo, evs) => {
                     let armed = false
                     class E {
@@ -243,21 +243,22 @@ describe('readable', function() {
                         }
                     }
                     let r = await settle(wo[api]([new E()]))
-                    assert.strictEqual(r.ok, false)
-                    //全族口徑A3與A4(2026-11-20改釘; 原為invalid data[0]且error事件之data為輸入): 同頂層不可讀之固定詞彙與通道
-                    await assertRejectedAsUnreadable(wo, evs, r, api, 'invalid data: must be a readable value')
+                    assert.strictEqual(r.ok, true)
+                    //save之插入另發一次insert之change
+                    assert.deepStrictEqual(evs.map((v) => [v.type, v.mode]), [...(api === 'save' ? [['change', 'insert']] : []), ['change', api]])
+                    assert.deepStrictEqual(await wo.selectByPk('e1'), { id: 'e1', b: 2 })
                 })
             })
         }
 
-        //可讀而非物件者(含String包裝物件): 既有訊息不變
+        //可讀而非物件者(含String包裝物件): 整批拒絕(R-ROWSHAPE-01)
         for (let api of ['insert', 'insertBulk', 'save']) {
             for (let c of [{ name: 'number 5', make: () => 5 }, { name: 'string', make: () => 'str' }, { name: 'String wrapper', make: () => new String('a') }, { name: 'array', make: () => [1] }]) { // eslint-disable-line no-new-wrappers
-                it(`${api}: element ${c.name} -> can not ${api} by data[1] which is not an object (R3 unchanged)`, async function() {
+                it(`${api}: element ${c.name} -> invalid data[1]: must be an object (R-ROWSHAPE-01)`, async function() {
                     await withWo(async(wo, evs) => {
                         let r = await settle(wo[api]([{ id: 'ok1', name: 'a' }, c.make()]))
                         assert.strictEqual(r.ok, false)
-                        assert.strictEqual(msgOf(r.err), `can not ${api} by data[1] which is not an object`)
+                        assert.strictEqual(msgOf(r.err), 'invalid data[1]: must be an object')
                         assert.deepStrictEqual(evs.map((v) => [v.type, v.mode]), [['error', api]])
                         assert.deepStrictEqual(await ids(wo), ['seed'])
                     })
@@ -747,39 +748,45 @@ describe('readable', function() {
                 })
             }
 
-            //類別實例之原型上之id存取器拋錯(cloneDeep只複製自有鍵, 原型上之getter留在複本而於本庫讀取id時才拋): 屬本庫自讀之成員為不可讀, 整批拒絕
-            //(含del: 先於任何刪除之整批性拒絕, 不降為逐筆之原錯誤文字)
-            let mkProtoIdThrow = (mk = () => new Error('OPT-SECRET')) => {
-                class C {
-                    get id() {
-                        throw mk()
-                    }
-                }
-                return [Object.assign(new C(), { name: 'n' })]
-            }
+            //類別實例之原型上之id存取器不讀取(R-OWNDATA-01), 故其拋錯不影響操作, 該列視為未帶主鍵
             for (let api of ['insert', 'insertBulk', 'save', 'del']) {
                 for (let autoGenPk of [true, false]) {
-                    it(`${api}: the id accessor on the prototype throws -> invalid data, error event once with data null, whole batch rejected, nothing changed (A2, autoGenPk: ${autoGenPk})`, async function() {
-                        await withWo(async(wo, evs) => {
-                            let r = await settle(wo[api](mkProtoIdThrow()))
-                            await assertRejectedAsUnreadable(wo, evs, r, api, 'invalid data: must be a readable value')
-                            assert.deepStrictEqual(await wo.select(), [{ id: 'seed', v: 1 }])
-                        }, { autoGenPk })
+                    it(`${api}: the id accessor on the prototype throws or returns a value -> never read, the row has no primary key (autoGenPk: ${autoGenPk})`, async function() {
+                        for (let isThrow of [true, false]) {
+                            await withWo(async(wo, evs) => {
+                                let n = 0
+                                class C {
+                                    get id() {
+                                        n++
+                                        if (isThrow) {
+                                            throw new Error('OPT-SECRET')
+                                        }
+                                        return 'seed'
+                                    }
+                                }
+                                let r = await settle(wo[api]([Object.assign(new C(), { name: 'n' })]))
+                                assert.strictEqual(n, 0)
+                                let rows = await wo.select()
+                                if (api === 'del') {
+                                    assert.deepStrictEqual(r.v, [{ n: 0, nDeleted: 0, ok: 0, err: 'invalid id: not a string at [data[0].id]' }])
+                                    assert.deepStrictEqual(rows, [{ id: 'seed', v: 1 }])
+                                }
+                                else if (autoGenPk) {
+                                    assert.strictEqual(r.ok, true)
+                                    assert.strictEqual(rows.length, 2)
+                                    assert.deepStrictEqual(rows.filter((v) => v.id === 'seed'), [{ id: 'seed', v: 1 }])
+                                    assert.deepStrictEqual(evs.filter((v) => v.type === 'error'), [])
+                                }
+                                else {
+                                    assert.strictEqual(msgOf(r.err), `can not ${api} by data[0] without valid id when autoGenPk is false`)
+                                    assert.deepStrictEqual(rows, [{ id: 'seed', v: 1 }])
+                                }
+                                noSecret(r.ok ? r.v : r.err, evs.map((v) => v.err))
+                            }, { autoGenPk })
+                        }
                     })
                 }
             }
-            it('insert: the id accessor on the prototype returns a valid string -> accepted as before (unchanged)', async function() {
-                await withWo(async(wo, evs) => {
-                    class C {
-                        get id() {
-                            return 'p1'
-                        }
-                    }
-                    let r = await wo.insert([Object.assign(new C(), { name: 'n' })])
-                    assert.deepStrictEqual(r, { n: 1, nInserted: 1, ok: 1 })
-                    assert.deepStrictEqual(evs.filter((v) => v.type === 'error'), [])
-                })
-            })
 
             //有狀態之標籤存取器(前幾次讀取可讀、其後才拋錯): 無論於哪一次讀取起拋錯, 結果皆為invalid data(error事件恰一次且data為null)或可讀而無效之既有回傳, 不得逸出存取器拋出之文字
             for (let api of ['insert', 'insertBulk', 'save', 'del']) {
@@ -1016,16 +1023,17 @@ describe('readable', function() {
             for (let n of names) {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
-            //呼叫端給的值(9個站點、9次呼叫; opt本身與opt.url、db、cl之判定在chkStoreOpt.mjs, 見unit-storeopt): isestr 1(selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口, 內含iseobj與isearr)、isobj 1(procPk之元素)
-            //內部值(17次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 8(快取 2處、整表讀取是否已讀完、結果、複製後之data 4處)
-            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 4, isarr: 8 })
+            //呼叫端給的值(10個站點、10次呼叫; opt本身與opt.url、db、cl之判定在chkStoreOpt.mjs, 見unit-storeopt): isestr 1(selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口)、isRow 2(isUnreadableData與del之元素)
+            //內部值(11次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 2(整表讀取是否已讀完、結果)
+            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 3, isarr: 2 })
             assert.strictEqual(count(/\bhasRows\(/g), 4)
+            assert.strictEqual(count(/\bisRow\(/g), 2)
         })
 
         it('chkReadable is imported from wsemi and called only at the classified sites (R1: after the judge function returned false)', function() {
             assert.ok(/import chkReadable from 'wsemi\/src\/chkReadable\.mjs'/.test(fs.readFileSync(path.join(dirSrc, 'WOrmLmdb.mjs'), 'utf8')))
-            //呼叫點: getOptVal(catch)、chkOptReadable、getOpt(catch)、getOptBol、isUnreadableData(標籤與陣列、自有鍵各1處; 陣列[0]之自讀不算)、procPk、selectByPk
-            assert.strictEqual(count(/\bchkReadable\(/g), 8)
+            //呼叫點: getOptVal(catch)、chkOptReadable、getOpt(catch)、getOptBol、isUnreadableData(標籤與陣列、自有鍵各1處; 陣列[0]之自讀不算)、selectByPk
+            assert.strictEqual(count(/\bchkReadable\(/g), 7)
             //自有鍵之讀取只於標籤為[object Object]時進行(iseobj之for...in之範圍), 不為型別陣列、Buffer等列舉全部索引
             assert.ok(/Object\.prototype\.toString\.call\(data\) === '\[object Object\]' && chkReadable\(data, \{ ownKeys: true \}\) !== ''/.test(text))
             assert.strictEqual(count(/ownKeys: true/g), 1)
@@ -1036,24 +1044,21 @@ describe('readable', function() {
             //data: 四個入口皆於hasRows回false之後呼叫isUnreadableData, 且各以固定之mode拒絕; save另記下有無數據, 於選項檢核之後才回傳(R-EMPTYOPT-01)
             let modes = [...text.matchAll(/(?:if \(!hasRows\(data\)\) \{\s*if \(|let bRows = hasRows\(data\)\s*if \(!bRows && )isUnreadableData\(data\)\) \{\s*return procUnreadableData\('(\w+)'\)/g)].map((m) => m[1])
             assert.deepStrictEqual(modes, ['insert', 'insertBulk', 'save', 'del'])
-            //option: getOptBol於isbol回false之後呼叫chkReadable; procPk之元素、selectByPk之pk亦於判斷函數回false之分支內
+            //option: getOptBol於isbol回false之後呼叫chkReadable; selectByPk之pk亦於判斷函數回false之分支內
             assert.ok(/if \(isbol\(v\)\) \{\s*return v\s*\}\s*if \(chkReadable\(v\) !== ''\)/.test(text))
-            assert.ok(/if \(!isobj\(v\)\) \{\s*if \(chkReadable\(v\) !== ''\)/.test(text))
             assert.ok(/if \(!isestr\(pk\)\) \{\s*if \(chkReadable\(pk\) !== ''\)/.test(text))
         })
 
         //A3與A4: 呼叫端資料之深複製只經cloneIn(四入口各一處, 於主try之前), 已關閉之入口階段拒絕不把不可讀之資料容器交給訂閱函數
         it('data copy goes through cloneIn only (A3) and procClosed hides an unreadable data container (A4)', function() {
             assert.strictEqual(count(/\bcloneDeep\(data\)/g), 0)
-            assert.strictEqual(count(/\bcloneRows\(data\)/g), 1) //cloneIn內
+            assert.strictEqual(count(/\bcopyRows\(data\)/g), 1) //cloneIn內
             let modes = [...text.matchAll(/let dc = cloneIn\('(\w+)', data\)/g)].map((m) => m[1])
             assert.deepStrictEqual(modes, ['insert', 'insertBulk', 'save', 'del'])
             assert.ok(/emitError\(mode, isUnreadableData\(data\) \? null : data, msg\)/.test(text))
             assert.strictEqual(count(/return rejectIn\('/g), 2, 'insert之returnList與save之autoInsert、merge讀取失敗')
-            //主try內之入口階段拒絕(mkInErr: procPk之元素、getIdIn之原型上id存取器)與其四個catch(insert、insertBulk、save、del)之data清為null
-            assert.strictEqual(count(/\bmkInErr\(/g), 2)
-            assert.strictEqual(count(/\binErrs\.has\(err\)/g), 4)
-            assert.strictEqual(count(/\bgetIdIn\(/g), 4, 'procPk 2、getWellFormedMsg 1、del之預讀 1')
+            //各元素之檢核先於補主鍵: insert、insertBulk、save各一處(R-ROWSHAPE-01), del為逐筆
+            assert.strictEqual(count(/\bassertRows\(data\)/g), 3)
         })
 
         it('option reads go through getOpt/getOptBol only (no raw get(option, ...) outside the helpers)', function() {

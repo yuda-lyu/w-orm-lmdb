@@ -29,9 +29,9 @@ An operator for lmdb in nodejs.
 
 ## Keypoint
 
-注意: 因lmdb-js綁定層限制, 跨程序同時寫入無法保證原子性, 寫入須由單一程序進行, 或自行以跨程序鎖序列化. 讀取則可見呼叫前已提交之資料, 含其他程序與同一程序其他實例之提交(select開啟useCache時除外).
+注意: 因lmdb-js綁定層限制, 跨程序同時寫入無法保證原子性, 寫入須由單一程序進行, 或自行以跨程序鎖序列化. 讀取則可見呼叫前已提交之資料, 含其他程序與同一程序其他實例之提交(select開啟useCache時, 不反映其他程序之提交).
 
-注意: 主鍵id經LMDB鍵編碼後不可超過1978位元組(UTF-8, 首字元碼小於28者另計1位元組), 超過者insert與insertBulk整批reject而不寫入任何一筆, save該筆ok為0, selectByPk與del視為未命中. insert、insertBulk與save之數據元素須為物件, 否則整批reject.
+注意: 主鍵id經LMDB鍵編碼後不可超過1978位元組(UTF-8, 首字元碼小於28者另計1位元組), 超過者insert與insertBulk整批reject而不寫入任何一筆, save該筆ok為0, selectByPk與del視為未命中. insert、insertBulk與save之數據元素須為物件, 否則整批reject(`invalid data[<k>]: must be an object`).
 
 ### Use a single process for writing
 
@@ -69,7 +69,7 @@ If your deployment needs more than one process, serialize writes yourself: keep 
 
 Every read — `select`, `selectByPk`, and the reads inside `save`, `del` and `delAll` — sees all data committed before the call started by any writer other than this instance: other processes, and other instances opened on the same path in the same process. Reads are safe from any number of processes, and the write serialization above relies on this: a process that takes its turn after another process has committed sees that commit.
 
-The one exception is `select` with `useCache: true`, which returns its cache. The cache only reflects writes made through the same instance, so turn it on only when no other instance or process writes to the collection. `delAll` always reads the database and never uses the cache.
+The one exception is `select` with `useCache: true`, which returns its cache. Every write to the collection made in the same process drops the cache, no matter which instance made it and how the path of the folder was written. Writes made by other processes do not, so turn it on only when no other process writes to the collection. `delAll` always reads the database and never uses the cache.
 
 `lmdb-js` keeps one read snapshot per opened database instance and refreshes it on the next timers phase, or right after a commit made through that same instance. A read issued just after someone else commits, such as inside the callback that receives another process's "done" message, would otherwise still see the snapshot from before that commit. `w-orm-lmdb` therefore resets the read snapshot before every read outside a write transaction, which is the `resetReadTxn()` call that `lmdb-js` documents for multi-process use.
 
@@ -77,7 +77,7 @@ Measured on Windows 11 with `lmdb-js` 3.5.6, 100 runs per case: without the rese
 
 ### Rows that cannot be written are rejected before anything is written
 
-A primary key (`id`) may take at most 1978 bytes once encoded as an LMDB key: its UTF-8 bytes, plus one byte when the first character code is below 28. `insert` and `insertBulk` check every row before writing anything. If any row has a longer key, a value that cannot be serialized (such as a `Symbol`, a `BigInt` beyond 64 bits, or a circular reference), a `Blob` at any depth, or is not an object (such as an array, `Date`, `Map` or `Set`), the whole call rejects and nothing is written. The message names the row, for example `can not insert by data[1], Key size is larger than the maximum key size (1978)`.
+A primary key (`id`) may take at most 1978 bytes once encoded as an LMDB key: its UTF-8 bytes, plus one byte when the first character code is below 28. `insert` and `insertBulk` check every row before writing anything. If any row has a longer key, a value that cannot be serialized (such as a `Symbol`, a `BigInt` beyond 64 bits, or a circular reference), a `Blob` at any depth, or is not an object (such as `null`, a number, an array, `Date`, `Map` or `Set`), the whole call rejects and nothing is written. The message names the row, for example `can not insert by data[1], Key size is larger than the maximum key size (1978)`, or `invalid data[1]: must be an object` for a row that is not an object.
 
 `save` handles a row whose key is too long, or whose value cannot be serialized, as a failure of that row only: that row gets `ok: 0` with `err`, and the other rows are saved. A row that is not an object, or that holds a `Blob`, rejects the whole call of `save` too. `selectByPk`, `del` and the lookups inside `save` treat a key that is too long as not found, because such a key cannot exist.
 
@@ -105,6 +105,39 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: large database with non-stop writes**: when the database is fairly large and writes arrive without any pause while the backup runs (for example a loop that keeps committing as fast as it can), the backup can stall for a long time. Measured with a database of about 12MB and a continuous write load of over a hundred batches per second, a backup occasionally ran for more than 100 seconds; plain `lmdb-js` `db.backup` shows the same behaviour, so it comes from the LMDB layer and not from `WOrmLmdb`. While the backup is stalled the writes are not blocked, and `close()` keeps waiting for the backup (see above). Let the writes pause now and then during a backup, or back up when fewer writes are coming in.
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
+
+### Breaking changes (破壞性變更: elements that are not objects, accessors on the prototype and event listeners)
+
+Applies to the release after 1.0.129. There is no transition period and no option for the old behavior.
+
+- **An element that is not an object has one message, also with `autoGenPk: false`**
+    - Before: `insert`, `insertBulk` and `save` rejected with `can not <fn> by data[<k>] which is not an object`, with a message about a missing `id`, or with an error of the engine, depending on the kind of the element.
+    - Now: they reject with `invalid data[<k>]: must be an object`. One `error` event is emitted and nothing is written. `[null]` alone still counts as no data.
+    - Affected: code that recognizes this case by the text of the message.
+    - What to do: compare with the new text, or remove such elements first, for example `rows.filter((v) => v)`.
+- **An object with a custom `Symbol.toStringTag` is a row**
+    - Before: given on its own, it counted as no data and nothing was written. An object that called itself `Array` was taken apart into its values.
+    - Now: its own enumerable fields are stored as one row, and `del` deletes the row with its `id`.
+    - What to do: do not pass objects that must not be stored.
+- **An accessor on the prototype of a row is not called**
+    - Before: an `id` getter on the prototype was read, and its error rejected the whole call. The string that an enumerable accessor returned was checked, although it was not stored.
+    - Now: such a row counts as having given no `id`: `insert`, `insertBulk` and `save` generate one (with `autoGenPk: false` the call rejects), and `del` gives `ok: 0`. In the `data` of the events the accessor reads as `undefined`.
+    - Affected: instances of a class whose `id` is a getter.
+    - What to do: turn the instance into a plain object first, for example `{ id: row.id, ...row }`.
+- **Every listener receives the event, also when another one throws**
+    - Before: after a listener had thrown, the other listeners of the same event were not called.
+    - Now: all of them are called.
+    - Affected: code that throws in one listener to keep the next ones from running.
+    - What to do: decide inside each listener.
+- **A `Date`, `Map`, `Set`, `ArrayBuffer` or `SharedArrayBuffer` made in another context is stored like one made here**
+    - Before: a value made in a `vm` context, which includes code that runs under Jest, was stored as an empty object, and a `Date` as a string.
+    - Now: its content is stored, and it reads back as the same type as a value made here.
+    - Affected: rows stored earlier with such values. They keep what was stored.
+    - What to do: save those rows again if you need the content.
+- **With `useCache: true`, a write by any instance in the process drops the cache**
+    - Before: only writes made through the same instance did.
+    - Now: `select` returns what another instance in the process has written.
+    - What to do: nothing.
 
 ### Breaking changes (破壞性變更: `select` reads a large table in steps)
 
@@ -381,7 +414,7 @@ await wo.save({ id: 'u1', name: 'peter' }, { merge: false })
 
 Accepted:
 
-- No condition (omitted, `undefined` or `{}`): all rows. `delAll()` with no condition deletes every row, so use `delAll` carefully and only when needed; `select(find)` shows what `delAll(find)` will delete (unless `useCache` is on and another instance or process has written since: `select` may then return the cache, while `delAll` always reads the database).
+- No condition (omitted, `undefined` or `{}`): all rows. `delAll()` with no condition deletes every row, so use `delAll` carefully and only when needed; `select(find)` shows what `delAll(find)` will delete (unless `useCache` is on and another process has written since: `select` may then return the cache, while `delAll` always reads the database).
 - Field equality `{ field: scalar }`, several fields are ANDed. A scalar is a string (without NUL characters or lone surrogates), a finite number, a boolean or a valid `Date`. `null` is allowed only in field equality, `$eq` and `$ne`.
 - Field operators `$eq`, `$ne`, `$gt`, `$gte`, `$lt`, `$lte` (scalar value) and `$in`, `$nin` (array of scalars; `$in: []` matches nothing, `$nin: []` is rejected). Several operators on one field are ANDed.
 - Document-level `$and` and `$or`: a non-empty array of non-empty condition objects, nestable.
@@ -433,7 +466,7 @@ A `select` that has to read the whole table reads 200 rows, or as many as it can
 - **One point in time**: the result is the table as it was when `select` was called. Rows that anyone adds, changes or deletes while it is being read do not affect it. This also holds for writes from other processes.
 - **At most four at once**: one process reads at most four tables in steps at the same time, all instances together. Further calls wait for their turn, in the order in which they were made. A call that had to wait returns the table as it is when its turn comes, so it may include writes made after the call. Every write that was committed before the call is always included.
 - **`close()`** waits for reads that are running or waiting, and these return their rows as usual. From the moment `close()` is called, new calls reject.
-- **`useCache: true`**: the table is read in steps too, but the copy that is handed out is made in one go. A table that was changed through this instance while it was being read does not become the cache.
+- **`useCache: true`**: the table is read in steps too, but the copy that is handed out is made in one go. A table that was changed in this process while it was being read does not become the cache.
 - **`delAll`** still reads the whole table in one go when its condition does not name the `id`. Reading in steps would leave more time between reading and deleting.
 
 Median of 41 calls in milliseconds, before and after this change, for a condition that matches 2% of the rows (Windows 11, Node.js 26.15, `lmdb-js` 3.5.12). "Longest block" is the longest time during which nothing else could run:
@@ -463,7 +496,9 @@ Conditions that used to be accepted, or silently let through, are now rejected. 
 
 The masking and the output channel are the shared diagnostic module of [wsemi](https://github.com/yuda-lyu/wsemi) (`getDiag`, `getDiagSecrets`; this package needs `wsemi >= 1.9.31`). The option semantics, the shape of `detail` (what is copied, masked or replaced by a marker string, the depth and node limits) and the masking rules are defined there; this section only lists what this package declares and where it calls it. The package has no copy of that code.
 
-The only diagnostic line this package writes is the one printed when a subscriber of the `change` or `error` event throws (the error is caught and never affects the operation). It goes to `console.log` (stdout). By default it prints a fixed label and a summary that carries no personal data:
+Every subscriber of the `change` and `error` events receives the event. A subscriber that throws, or an `async` one whose promise rejects, affects neither the result of the operation nor the other subscribers, and never becomes an unhandled rejection. The operation does not wait for `async` subscribers.
+
+The only diagnostic line this package writes is the one printed when that happens, once for each. It goes to `console.log` (stdout). By default it prints a fixed label and a summary that carries no personal data:
 
 ```alias
 change handler threw { mode: 'insert', errType: 'Error' }
@@ -508,7 +543,7 @@ Anything else the caller gave is **given**, and is accepted only if it is a well
 | `del` | that row gets `ok: 0` with `err` (unchanged) |
 | `selectByPk` | `null`, no event (unchanged) |
 
-The primary key counts only if it is an **own, enumerable property** of the row. An `id` that is **inherited** (on the prototype chain, for example `Object.create({ id: 'a9' })`, or a getter or data property on the prototype of a class instance; whatever the inherited value is: string, number or object) or an own **non-enumerable** property is treated as **not given**: with `autoGenPk: true` the row gets a generated key (an own, enumerable property, shadowing the inherited one), with `autoGenPk: false` the whole call rejects as above (`can not <insert|insertBulk|save> by data[<k>] without valid id when autoGenPk is false`). The inherited value is never used as the key: the row is not skipped, it does not collide with, overwrite or delete a stored row that has the same value, and no row without an `id` field is written. `del` treats such a row as having given no `id`: that row gets `ok: 0` with `invalid id: not a string at [data[<k>].id]` and nothing is deleted (an inherited empty string or non-string keeps its own message). The package decides after it has read the value the way it always did (an unset value is decided at once), and only a given value is checked for being an own enumerable property, without calling its getter, so a valid input is not read an extra time. `selectByPk` takes a plain `pk`, not a row, and is not affected. Inherited enumerable fields that are not the primary key are not stored either.
+The primary key counts only if it is an **own, enumerable property** of the row. An `id` that is **inherited** (on the prototype chain, for example `Object.create({ id: 'a9' })`, or a getter, which is not called, or data property on the prototype of a class instance; whatever the inherited value is: string, number or object) or an own **non-enumerable** property is treated as **not given**: with `autoGenPk: true` the row gets a generated key (an own, enumerable property, shadowing the inherited one), with `autoGenPk: false` the whole call rejects as above (`can not <insert|insertBulk|save> by data[<k>] without valid id when autoGenPk is false`). The inherited value is never used as the key: the row is not skipped, it does not collide with, overwrite or delete a stored row that has the same value, and no row without an `id` field is written. `del` treats such a row as having given no `id`: that row gets `ok: 0` with `invalid id: not a string at [data[<k>].id]` and nothing is deleted (an inherited empty string or non-string keeps its own message). `selectByPk` takes a plain `pk`, not a row, and is not affected. Inherited enumerable fields that are not the primary key are not stored either.
 
 Pass plain objects as rows. A row with its own `id` whose prototype also has an `id` that is read-only or has only a getter is refused with `invalid data: must be a readable value`; if the prototype has a setter for `id`, the row counts as having given no `id`.
 
@@ -522,11 +557,13 @@ These rules apply to `insert`, `insertBulk`, `save` and `del`, and are the same 
 | A field whose value is `undefined` | Not given. A new row is stored without the key. For an existing row `save` keeps the stored value and does not count the field as a change; with `merge: false` the field is removed, like any other field that the row does not have. Give `null` to clear a field |
 | A key inside a nested object whose value is `undefined` | Not stored, at any depth. The object that `save` gives replaces the stored field as a whole, so a stored nested key of the same name is not kept |
 | `undefined`, or a hole, in an array | The position is kept and stored as `null`, also when `save` updates a stored array: the element that was stored at that index is not kept |
+| An array that holds something that is not an object, such as `[{ id: 'a' }, null]` or `[5]` (a number, a string, an array, a function, a `Date`, a `Map` and so on) | `insert`, `insertBulk` and `save` reject the whole call with `invalid data[<k>]: must be an object`, whatever `autoGenPk` is. One `error` event is emitted and nothing is written. `del` gives `ok: 0` for that element |
+| An object with a custom `Symbol.toStringTag` | One row if it has own enumerable fields, and these are stored. Whether `data` is an array depends only on `Array.isArray` |
 | `[{}]`: the only element is an object without enumerable fields | One row without a primary key. `insert`, `insertBulk` and `save` write it with a generated `id` (with `autoGenPk: false` the whole call rejects); `del` gives `ok: 0` for it |
 | No data: `[]`, `{}`, `[null]`, `['']`, `[NaN]`, `[[]]`, and anything that is neither an object nor an array | Nothing is written and no event is emitted. `insert` and `insertBulk` resolve `{ n: 0, nInserted: 0, ok: 1 }` (`insert` with `returnList: true` resolves `[]`), `save` and `del` resolve `[]`. An `option` of `insert` or `save` that throws when it is read still rejects the call |
 | Rows with the same `id` in one call of `save` | Applied in the order given, so the last one wins. A field that a later row does not give keeps what the earlier row wrote |
 
-An entry of a `Map` whose value is `undefined` is not stored either, and an `undefined` value of a `Set` is stored as `null`. The `data` of the `change` event is a copy of the input, so a key whose value is `undefined` is still there. An object of a class with a `toJSON` method is stored as what that method returns; an `undefined` inside that result is not removed. A field whose value is a function is stored as a key whose value is `undefined`.
+An entry of a `Map` whose value is `undefined` is not stored either, and an `undefined` value of a `Set` is stored as `null`. The `change` event is emitted when the whole call has succeeded, also when it changed no row (see `res` for the counts). Its `data` is a copy of the input, so a key whose value is `undefined` is still there, and its `res` is a copy of the result. An object of a class with a `toJSON` method is stored as what that method returns; an `undefined` inside that result is not removed. A field whose value is a function is stored as a key whose value is `undefined`.
 
 ### Binary values (二進位值)
 
@@ -582,7 +619,7 @@ A name that ends with a dot is refused on every platform: Windows drops the dot,
 
 ### When the input is copied (輸入之複製時點)
 
-The data and options of `insert`, `insertBulk`, `save` and `del`, and the condition of `select` and `delAll`, are read and copied during the call, before the promise is returned. Once the call has returned you can change or reuse the objects you passed, a `Buffer` included. The one exception is an object that is a key of a `Map`, for example a `Buffer`: it is not copied, so do not change it before the promise is settled. Each call that has not finished holds its own copy: 100 calls of `save` with a 1 MB `Buffer` each, made without waiting, take about 100 MB. `await` each call when you write a lot.
+The data and options of `insert`, `insertBulk`, `save` and `del`, and the condition of `select` and `delAll`, are read and copied during the call, before the promise is returned. Once the call has returned you can change or reuse the objects you passed, a `Buffer` included. The one exception is an object that is a key of a `Map`, for example a `Buffer`: it is not copied, so do not change it before the promise is settled. The same copy is checked and stored, and only own enumerable fields are read: an accessor on the prototype is not called, and its value is not stored. Each call that has not finished holds its own copy: 100 calls of `save` with a 1 MB `Buffer` each, made without waiting, take about 100 MB. `await` each call when you write a lot.
 
 ### Input that throws when it is read (讀取即拋錯之輸入)
 
@@ -598,7 +635,7 @@ Some values throw as soon as they are read: a revoked `Proxy`, an object whose `
 
 The `error` event of every rejection made at the entrance (before anything is read for writing) carries `null` as `data`: the unreadable value is not handed to your subscribers. This includes a call on an instance that was already closed with a data container that cannot be read (that call still rejects with the closed message; with readable data the `error` event keeps the input as `data`). `select(find)` and `delAll(find)` already refuse such a condition with `invalid find: ...` (unchanged).
 
-An option member that is an accessor which throws (`opt.url`, `opt.db`, `opt.cl`, `opt.useCache`, `opt.autoGenPk`; `option.returnList`, `option.autoInsert`, `option.merge`, `option.compact`) is caught where it is read and gets the same words as an unreadable value: `invalid opt.<name>: must be a readable value` or `invalid option.<name>: must be a readable value` through the channel of the call. The text the accessor threw is never passed on. An unreadable value **inside** the data, such as an array element, an `id` property, a column of a row or a binary field that is itself a revoked `Proxy`, or a property whose getter throws, makes the copy of the data fail; the copy fails the same way for the top level and for any depth (an `id` getter that throws on the prototype of a class instance, which the copy leaves in place and the package reads itself, is treated the same way, for `del` too), and it is rejected exactly like an unreadable `data` (`invalid data: must be a readable value`, the whole call rejects including `save` and `del`, one `error` event with `null` as `data`, nothing written, and it is never replaced by a generated key). The copy does not tell the cause apart: a value that is readable but cannot be copied, and a nesting so deep that the engine's call stack overflows while copying, fail the same way (the engine's `RangeError` text is not passed on either).
+An option member that is an accessor which throws (`opt.url`, `opt.db`, `opt.cl`, `opt.useCache`, `opt.autoGenPk`; `option.returnList`, `option.autoInsert`, `option.merge`, `option.compact`) is caught where it is read and gets the same words as an unreadable value: `invalid opt.<name>: must be a readable value` or `invalid option.<name>: must be a readable value` through the channel of the call. The text the accessor threw is never passed on. An unreadable value **inside** the data, such as an array element, an `id` property, a column of a row or a binary field that is itself a revoked `Proxy`, or a property whose getter throws, makes the copy of the data fail; the copy fails the same way for the top level and for any depth, and it is rejected exactly like an unreadable `data` (`invalid data: must be a readable value`, the whole call rejects including `save` and `del`, one `error` event with `null` as `data`, nothing written, and it is never replaced by a generated key). The copy does not tell the cause apart: a value that is readable but cannot be copied, and a nesting so deep that the engine's call stack overflows while copying, fail the same way (the engine's `RangeError` text is not passed on either).
 
 ### Breaking changes (破壞性變更: given primary key and unreadable input)
 

@@ -9,7 +9,7 @@ import WOrm from '../src/WOrmLmdb.mjs'
 
 //寫入之整批性錯誤於任何寫入之前檢出(帳本R-WRITE-02; 規格T4、T10.3、insertBulk之全有全無):
 //insert與insertBulk遇鍵經lmdb編碼後超過上限(1978位元組)、數據無法編碼、元素非物件者整批reject, reject當下與其後皆無任何新增,
-//訊息為can not <fn> by data[k], <原訊息>(元素非物件者為can not <fn> by data[k] which is not an object), error事件先於reject且訊息一致;
+//訊息為can not <fn> by data[k], <原訊息>(元素不是物件者為invalid data[k]: must be an object), error事件先於reject且訊息一致;
 //save依T4判為該筆失敗(ok:0)而其餘照常; reject後立即close不得使行程崩潰; delAll依資料庫實際鍵刪除(R-DELALL-01);
 //鍵超長者於讀取側一律視為未命中(R-READ-03)
 describe('writeerror', function() {
@@ -155,7 +155,7 @@ describe('writeerror', function() {
         }
         vget[3] = await runBatch('n', casesNo, (wo, c) => wo[c.mode]([{ id: 'a', v: 1 }, notObjs[c.kind]()]))
         vans[3] = _.map(casesNo, (c) => {
-            return { key: c.key, r: 'reject', msg: `can not ${c.mode} by data[1] which is not an object`, evSame: true, at: 0, later: 0, evBeforeReject: true }
+            return { key: c.key, r: 'reject', msg: 'invalid data[1]: must be an object', evSame: true, at: 0, later: 0, evBeforeReject: true }
         })
 
         //類別實例屬物件, 照常寫入且可讀回

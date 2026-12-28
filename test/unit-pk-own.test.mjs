@@ -521,8 +521,8 @@ describe('pk own enumerable only', function() {
                     assert.strictEqual(cnt, 1)
                 })
 
-                //insert類入口以既有路徑取值一次(補值後落在自有資料屬性不再讀原型上之getter), 拒絕者亦一次; del既有為事先讀取與逐筆讀取共2次, 判定(propertyIsEnumerable)不增讀
-                it(`${api}: inherited accessor id getter is read ${api === 'del' ? 'twice (existing pre-read and per-row read)' : 'exactly once'} (autoGenPk: ${autoGenPk})`, async function() {
+                //繼承之存取器不讀取(R-OWNDATA-01)
+                it(`${api}: inherited accessor id getter is not read (autoGenPk: ${autoGenPk})`, async function() {
                     let t = mk({ autoGenPk })
                     let k = uniq()
                     let cnt = 0
@@ -538,9 +538,9 @@ describe('pk own enumerable only', function() {
                         await t.wo[api]([row])
                     }
                     catch (err) {
-                        //autoGenPk為false時insert類入口依「未帶」reject, 讀取次數仍須為1
+                        //autoGenPk為false時insert類入口依「未帶」reject, 亦不讀取
                     }
-                    assert.strictEqual(cnt, api === 'del' ? 2 : 1)
+                    assert.strictEqual(cnt, 0)
                 })
             }
         }

@@ -31,18 +31,26 @@ describe('unit-rowfuncs', function() {
             for (let v of [undefined, null, 5, '', 'x', {}, [], [null], [undefined], [''], [NaN], [[]], new Array(1), new Map([[1, 1]]), () => 1, revoked()]) {
                 assert.equal(hasRows(v), false)
             }
-            let n = 0
             let arr = Object.defineProperty([], 0, {
                 get() {
-                    n++
-                    if (n > 1) {
-                        throw new Error('TRAP')
-                    }
-                    return {}
+                    throw new Error('TRAP')
                 },
                 enumerable: true,
             })
             assert.equal(hasRows(arr), false)
+        })
+
+        it('the only element of an array is read once', function() {
+            let n = 0
+            let arr = Object.defineProperty([], 0, {
+                get() {
+                    n++
+                    return {}
+                },
+                enumerable: true,
+            })
+            assert.equal(hasRows(arr), true)
+            assert.equal(n, 1)
         })
 
     })

@@ -22,6 +22,19 @@ let setOwn = (r, k, value) => {
 }
 
 
+//newLike, 重建物件用之空物件: 原型同v, 並帶上v之自有不可列舉屬性, 即copyRows遮蔽原型上之存取器者(帳本R-OWNDATA-01), 令其後之序列化仍不執行之
+export let newLike = (v) => {
+    let r = Object.create(Object.getPrototypeOf(v))
+    for (let k of Reflect.ownKeys(v)) {
+        let d = Object.getOwnPropertyDescriptor(v, k)
+        if (!d.enumerable) {
+            Object.defineProperty(r, k, d)
+        }
+    }
+    return r
+}
+
+
 //dropUndefined, 去除值為undefined之欄(帳本R-UNDEF-01), 供寫入前與比對內容是否相同之用:
 //  物件(含巢狀與類別實例): 去除值為undefined之自有可列舉鍵, 原型與鍵序不變
 //  陣列: undefined之元素與空位改為null, 位置不變
@@ -76,7 +89,7 @@ let dropUndefined = (value) => {
             let e = v[ks[i]]
             let t = drop(e)
             if (r === null && (t === undefined || !Object.is(t, e))) {
-                r = Object.create(Object.getPrototypeOf(v))
+                r = newLike(v)
                 for (let j = 0; j < i; j++) {
                     setOwn(r, ks[j], v[ks[j]])
                 }

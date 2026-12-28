@@ -1,6 +1,6 @@
 {
   "name": "w-orm-lmdb",
-  "version": "1.0.129",
+  "version": "1.0.130",
   "description": "以LMDB為後端之w-orm系列資料庫操作套件",
   "main": "dist/w-orm-lmdb.umd.js",
   "dependencies": {
@@ -9,7 +9,7 @@
     "wsemi": "^1.9.129"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.45"
+    "w-package-tools": "^1.1.46"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

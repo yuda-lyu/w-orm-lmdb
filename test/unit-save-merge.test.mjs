@@ -449,7 +449,7 @@ describe('save-merge', function() {
                 await withWo(async(wo) => {
                     let evs = watch(wo)
                     let rt = await settle(wo.save([{ id: 'f1', a: 1 }, 'str'], opt))
-                    assert.strict.deepStrictEqual(rt, { ok: false, msg: 'can not save by data[1] which is not an object' })
+                    assert.strict.deepStrictEqual(rt, { ok: false, msg: 'invalid data[1]: must be an object' })
                     assert.strict.deepStrictEqual(await wo.select(), [])
                     assert.strict.deepStrictEqual(_.map(evs, 'ev'), ['error'])
                 })

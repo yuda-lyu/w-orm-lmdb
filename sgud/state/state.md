@@ -2,13 +2,16 @@
 
 本檔只記現況,不寫過程(過程見 `sgud/exp/experience.md`);各功能之規則與盤點指令見 `sgud/rule/rulebook.md`.
 
-- 本輪(lm1685,2026-12-28;排程第 1685、1693 項,晚於 1.0.128): `select` 讀取整表時分段(每段 200 列或 4 毫秒,擇先到者)並於各段之間讓出主執行緒,結果仍為同一時點;同一程序至多 4 個同時,超過者排隊;`close()` 等其結束(R-READ-01 規則 3～8).`delAll` 維持一次讀完(R-DELALL-01 規則 1).`src/cloneRows.mjs` 之位元組值複製改用 wsemi 之 `cloneData`.
+- 本輪(ka1773 與續輪 ka1773b,2026-12-28～29,晚於 1.0.129;w-orm-lowdb、w-orm-level、w-orm-lmdb 一致): 事件改經 wsemi `evEmit` 派發;批次內有不是一列之元素者整批拒絕;檢核與寫入皆不執行呼叫端之程式;他領域之 `Date`、`Map`、`ArrayBuffer` 等與本領域者結果相同.本套件另改 `useCache` 之快取於同行程內任何實例寫入該資料表後失效.統一規格已同步;ka1773b 於本套件只加測試,未改 `src`.皆見 `rulebook_evt.md` 與 README〈Breaking changes〉.
+  - 驗證: `npm test` 為 **5508 passing / 210 pending / 0 failing**;改前改後對拍 500 組有效輸入(3,000 次操作)0 處不同;機械變異抽樣 60 項殺 54,補案後轉被殺 2,等價 4;三套件共用四檔 100 項殺 94,補案後轉被殺 3,等價 2,懸置 1.
+  - 未涵蓋: 只於 Windows 實測(快取版次之鍵另於 Linux 單獨驗過);本輪未另派外審.
+- 前輪(lm1685,2026-12-28;排程第 1685、1693 項,晚於 1.0.128): `select` 讀取整表時分段(每段 200 列或 4 毫秒,擇先到者)並於各段之間讓出主執行緒,結果仍為同一時點;同一程序至多 4 個同時,超過者排隊;`close()` 等其結束(R-READ-01 規則 3～8).`delAll` 維持一次讀完(R-DELALL-01 規則 1).`src/cloneRows.mjs` 之位元組值複製改用 wsemi 之 `cloneData`.
   - 驗證: `npm test` 為 **5379 passing / 210 pending / 0 failing**(`unit-backup` 之保留裝置名一案因 `wsemi` 已逾 1.9.128 而執行,pending 較前輪少 1);`unit-segread`、`unit-bufcopy` 連跑 20 次、併發類 3 檔連跑 10 次、下游 w-serv-orm 全套連跑 10 次皆無失敗;改前改後對拍 5,670 組 0 處不同;機械變異 184 項殺 173,存活 11 項中 1 項補案後轉被殺、10 項為等價;手寫變異 17 項全殺.
   - 量測(41 次中位數): 20,000 列 × 2 KB 之最長佔用 34.6 → 1.7 毫秒;5,000 列以上之總時增加 0～22%.
   - 主控驗收與外審後(同日): 另以整批插入與刪除為原子寫入之獨立程式驗同一時點(75 輪、17,987 次查詢 0 不符);外審 7 項已處置,已分離之 `Buffer` 改為整批拒絕;全套重跑 5379 passing / 210 pending / 0 failing(w-package-tools 1.1.45).
-  - 未涵蓋: 只於 Windows 實測.已知限制: `Map` 之物件鍵不複製;他領域(`vm`、jest)之 `ArrayBuffer`、`Map` 等存為空物件(R-VIEWBYTES-01 規則 3).
-- 前輪(oa1681b,2026-12-27;排程第 1681 項甲輪與其修正輪,w-orm-lmdb、w-orm-level、w-orm-lowdb 三套件一致): 決定儲存位置之設定(`opt` 本身、`opt.url`、`opt.db`、`opt.cl`)給了而無效者,及任一段以點結尾者,於建構時拋錯,不再改用預設位置;`save` 之 `option.autoInsert`、`option.merge` 讀取即拋錯者整批拒絕.皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.其餘四個 w-orm 套件尚未套用(乙輪).歷輪紀錄見 `state_rounds_20261224.md`.
-- 版號與依賴: `package.json` 為 1.0.128;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.129`.`dist/`、`docs/` 於發布時產製.
+  - 未涵蓋: 只於 Windows 實測.已知限制: `Map` 之物件鍵不複製.
+- 再前輪(oa1681b,2026-12-27;排程第 1681 項甲輪與其修正輪,w-orm-lmdb、w-orm-level、w-orm-lowdb 三套件一致): 決定儲存位置之設定(`opt` 本身、`opt.url`、`opt.db`、`opt.cl`)給了而無效者,及任一段以點結尾者,於建構時拋錯,不再改用預設位置;`save` 之 `option.autoInsert`、`option.merge` 讀取即拋錯者整批拒絕.皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.其餘四個 w-orm 套件尚未套用(乙輪).歷輪紀錄見 `state_rounds_20261224.md`.
+- 版號與依賴: `package.json` 為 1.0.129;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.129`.`dist/`、`docs/` 於發布時產製.
 - 前次驗證(oa1681b,2026-12-27,晚於 1.0.127): `npm test` 為 **5323 passing / 211 pending / 0 failing**;名稱以點結尾之 30 案對改前 `src` 為紅;改前改後對拍 1,200 組有效設定(6,058 次操作,含使用端回呼之次數與次序)0 處不同;逐行改壞 18 項皆抓到.五個下游以改動後之 `src` 試跑全數通過.只於 Windows 實測;本輪無外審.
 - 前次驗證(2026-12-27,主控,第 1684、1687 項,晚於 1.0.126): lmd-1238: `npm test` 為 **4857 passing / 211 pending / 0 failing**;eslint 只有既有之 1 項.獨立驗收: `select` 12,000 組、`delAll` 1,200 組與自寫之判定 0 處不符.複製速度: 2 萬列 32 → 36 毫秒;含大型 `Buffer` 者大幅變快(20 列各 1 MB 為 6 毫秒,原 2 列即 313 毫秒).以改動後之 `src` 試跑五個下游(資料管線與四個知識套件)全數通過,失敗 0.逐行改壞 22 項,抓到 21 項,餘 1 項(列內 `id` 為繼承者)補案後亦抓到.本輪無外審.
 - 前次驗證(lm1625,2026-12-27,條件以字串限定主鍵者只讀取該些列,晚於 1.0.125): `npm test` 為 **4846 passing / 211 pending / 0 failing**;`unit-find-bypk`、`unit-crossprocess` 於 wsemi 1.9.128 為 114 passing.改前改後對拍: `select` 4,200 組、`delAll` 420 組 0 處不同(不含 README 所載之三項差異).變異與修前紅見帳本 R-PKFIND-01.外審 1 項(相異之兩主鍵編碼為同一鍵時重複回傳)已修並增 1 案;只於 Windows 實測.
@@ -28,6 +31,10 @@
 | `select` 讀取整表時分段並讓出主執行緒,結果為同一時點;同一程序至多 4 個同時,超過者排隊;`close()` 等其結束;讀取期間有寫入者不成為快取 | 已套(2026-12-28,晚於 1.0.128) | R-READ-01 規則 3～8 | `unit-segread`、`unit-concurrency`(工具 `test/tools/spyReads.mjs`、`ormWriter.mjs`) |
 | 存入之列其鍵與列內 `id` 一對一: 長 64 以上且含 U+0001～U+0004 之主鍵、`toJSON` 不含原 `id` 者於寫入時拒絕 | 已套(2026-12-27,晚於 1.0.126) | R-ROWKEY-01 | `unit-find-bypk` |
 | 位元組值不與呼叫端、快取共用記憶體(含打包後之 `dist`) | 已套(2026-12-27,`Buffer` 於 `dist` 之部分晚於 1.0.126) | R-VIEWBYTES-01 規則 3(`rulebook_row.md`) | `unit-bufcopy`、`unit-rowfuncs` |
+| `change`、`error` 之每個監聽函數皆被呼叫;同步拋錯與 Promise 被拒者各輸出一次診斷,不影響操作 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-EVSEND-01 | `unit-eventsend`(工具 `test/tools/eventSendScenario.mjs`) |
+| `insert`、`insertBulk`、`save` 之批次內有不是一列之元素者整批拒絕;陣列只以 `Array.isArray` 判定 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-ROWSHAPE-01 | `unit-rowshape` |
+| 檢核與寫入皆不執行呼叫端之程式(遮蔽繼承之存取器);他領域之內建值與本領域者結果相同;緩衝區已分離者整批拒絕 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-OWNDATA-01 | `unit-copyrows`、`unit-wellformed`、`unit-interfere`(工具 `test/tools/randOps.mjs`) |
+| `useCache` 之快取於同行程內任何實例寫入該資料表後失效 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-FILEKEY-01 | `unit-filekey` |
 | 讀取失敗不回報為「查無」 | 已套 | R-READ-02 | `unit-readerror` |
 | 主鍵超過 lmdb 鍵長上限之讀取側未命中 | 已套 | R-READ-03 | `unit-writeerror` |
 | `close()` 後(含進行中)之操作 reject | 已套 | R-CLOSE-01 | `unit-closed` |
@@ -69,7 +76,7 @@
 - 限制(R-READ-01 已知限制): `delAll` 之條件未限定 `id` 者仍一次讀完整表而佔用主執行緒(R-DELALL-01 規則 1);`useCache` 為 true 者,`select` 交出前之複製不分段.
 - 使用限制(R-DELALL-01 已知限制 ①~③): `delAll` 呼叫後他人才新增或才改為符合條件之列不保證刪除;多個程序同時寫入者不保證;他方寫入而值為 `undefined` 之列於有條件時不刪.
 - 已解(2026-12-27,第 69 項,比較器): `save` 改以存入後讀回之內容比對(`isDeepStrictEqual`),`Map` 之鍵值互換與內層陣列之次序計為變更,自有鍵 `__wrapped__` 不再拋錯(R-SAMESTORED-01).
-- 限制(第 104 項,全族另案): 存取器於入口檢核期間改寫自有欄位者,只有更新既有列(未給 `merge: false`)之路徑於交易內再檢核,覆寫與插入不擋(R-ORMSTR-01 規則 4).
+- 已解(2026-12-28,第 104 項): 繼承之存取器一律不讀取,檢核所見即寫入之值(R-OWNDATA-01).
 - 待裁示(R-READABLE-01 已知限制 ③⑥⑧): 已關閉之實例之巢狀不可讀值不探.
 - 其餘功能之已知限制見各條目(R-READ-02: 非關閉之環境層錯誤於 save/del 降為逐筆 `ok:0`;R-BACKUP-01 已知限制 ①–⑥;R-ORMSTR-01 已知限制 ①–⑤).
 - 已解(2026-11-18,第 387 項): `unit-backup` 同程序案原以寫入端總批數門檻 `nBatch > 10` 判定,成因為門檻比的是寫入提交速度與約 10ms 備份長短之相對快慢(正確實作閒置時僅得 11,裕度 1 批),非產品阻擋寫入;已改事件同步之見證判準(R-BACKUP-01 規則 9、已知限制 ⑦).

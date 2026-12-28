@@ -86,6 +86,8 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 
 **`[{}]` 不屬輸入無效**（2026-12-26 增訂）：陣列之唯一元素為沒有自有可列舉欄位之物件者，為一列沒有主鍵之資料，處置與較長陣列內之同一元素相同——`insert`、`insertBulk`、`save` 於 `autoGenPk` 為 `true` 時補主鍵後寫入，為 `false` 或依 T6 之例外不提供補值時整批 `reject`；`del` 為該筆 `ok: 0` 並附 `err`。本項只及於陣列，不在陣列內之單一 `{}` 仍回傳上表之空結果。
 
+**批次之各元素須為物件**（2026-12-28 增訂）：`insert`、`insertBulk`、`save` 之 `data` 為陣列而有元素不是物件（`null`、`undefined`、數字、字串、布林、陣列、函數、`Date`、`Map` 等）者，先於任何寫入整批 `reject`，訊息為 `invalid data[<索引>]: must be an object`（索引最小者），`error` 事件恰一次；先於主鍵之判定，與 `autoGenPk` 無關。`del` 維持該筆 `ok: 0` 並附 `err`。`[]` 與唯一元素為空值（`null`、`undefined`、`''`、`NaN`、`[]`）者仍屬輸入無效，處置不變。是否為陣列只看 `Array.isArray`；帶自訂 `Symbol.toStringTag` 而有自有可列舉欄位之物件為一列，不因其標籤而當成陣列或輸入無效。
+
 **空批仍檢核選項**（2026-12-26 增訂）：上文「不視為錯誤」僅就 `data` 而言。`data` 為 `[]` 時，`option` 及其各選項之檢核與有資料時相同，有資料時會使整批 `reject` 之選項（如讀取即拋錯者）於空批同樣 `reject`，不得回傳空結果；以選項給予之連線實例已關閉、交易已結束者亦同（T4）。
 
 **`find` 不適用本條。** 「輸入無效回空結果」僅指寫入類函數之 `data`；`select`、`delAll` 之 `find` 傳了值卻不是條件物件（`null`、陣列、字串、數值、布林、函數、`Date`、`RegExp`、`Map`、`Set`、類別實例等）時，**不得**視同未給或 `{}` 而回全部或刪全部，一律以整批性錯誤 `reject`，見 T11（2026-10-17 增訂；原各套件多將非條件物件之 `find` 視為無條件，`select` 回全表、`delAll` 刪光全表）。
@@ -191,9 +193,11 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 
    **Node 該語義之設計理由在本規格下不成立**：其用意為防止錯誤被靜默吞掉，適用於「事件即錯誤唯一出口」之物件（如 socket、stream）。本規格第 1 條已要求事件不得為唯一管道，錯誤恆可經 `Promise.reject` 或逐筆 `err` 取得，故無監聽者不代表錯誤消失，僅代表呼叫端未選擇以集中管道觀察。
 
-3. **訂閱函數拋錯不得影響本次操作。** **每一處 `emit` 皆須以 try/catch 包覆**，攔得之例外自行記錄即可，不得往外傳遞。
+3. **訂閱函數出錯不得影響本次操作與其他訂閱函數**（2026-12-28 改寫）。訂閱函數之同步拋錯與其回傳之 Promise 被拒絕，皆不得影響本次操作，亦不得成為未處理之拒絕；一個訂閱函數出錯不得使其餘收不到。
 
-   本項獨立於第 2 條，不因採用無「無監聽者即拋出」語義之實作而免除：訂閱函數自身之例外，於任何 `EventEmitter` 實作下皆會沿 `emit()` 往外傳遞。兩者之分工為——第 2 條由**實作選擇**保證，本項由**每處 `emit` 之 try/catch** 保證。
+   一律經 wsemi 之 `evEmit` 派發，不直接呼叫 `emit`。每次同步拋錯與每個被拒絕之 Promise 各經 `funError` 自行記錄一次即可，不得往外傳遞。操作不等待訂閱函數所回傳之 Promise。
+
+   本項獨立於第 2 條，不因採用無「無監聽者即拋出」語義之實作而免除。兩者之分工為——第 2 條由**實作選擇**保證，本項由**派發函數**保證。
 
 4. **須於結果定案之後發出。** 事件發出時，該次結果須已確定——逐筆事件於該筆結果定案後發出，整批事件於整批結果定案後發出。令事件之發出與否、訂閱函數之行為，皆無從改變回傳結果。
 
@@ -201,7 +205,7 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 
 #### T10.2 `change` 事件
 
-資料**實際異動成功**後發出。
+操作**整批成功**後發出，含 0 筆異動者（實際筆數看 `res`；2026-12-28 改寫，明文化各套件之現行行為）。
 
 ```
 ee.emit('change', mode, data, res)
@@ -246,7 +250,7 @@ ee.emit('error', mode, data, err)
 #### T10.4 事件速查
 
 ```
-change  (mode, data, res)   資料實際異動成功後，整批一次
+change  (mode, data, res)   操作整批成功後（含 0 筆異動），整批一次
 error   (mode, data, err)   整批性錯誤於 reject 前；逐筆失敗於該筆定案後，每筆一次
 
 mode    規格所定函數之名稱；專屬函數取其自身名稱
@@ -319,6 +323,7 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 - **範圍與規則**：主鍵（孤立代理或 NUL 皆拒）；寫入資料之字串值與鍵名，含巢狀物件、陣列元素及 `chkOrmData` 走訪之 Map／Set 等（孤立代理拒，值之 NUL 不拒）；儲存位址名稱 `opt.url`、`opt.db`、`opt.cl` 及路徑承載者（孤立代理 → 建構時 throw）。U+FFFD 本身與正常代理對（emoji、CJK 擴充 B 區以後之字）照常接受。能保真之後端（lowdb、level、mssql）亦一律拒收（系列一致）。
 - **處置**：同 T6 末段（`insert`／`insertBulk` 整批 `reject`、`save`／`del` 該筆 `ok: 0`、`selectByPk` 回 `null`）；檢核作用於呼叫當下之複本且只用該複本，先於 `isClosed` 以外之任何讀取、連線、寫入、刪除。操作經佇列依序執行者，複本於進入佇列之前取得，不得等到輪到時才讀取：否則呼叫端於等候期間改動原物件者，存入改動後之內容（2026-12-27 補明）。
 - **訊息**：固定詞彙、不回顯值：`invalid id: <原因> at [data[<k>].id]`、`invalid data: <原因> at [data[<k>].<path>]`、`invalid opt.<名>: <原因>`；原因為 `not a string`、`string is empty`、`string contains NUL`、`string contains lone surrogate`。
+- **檢核之值即寫入之值**（2026-12-28 增訂）：檢核走訪時不得執行使用端之程式碼——只讀自有可列舉之欄位，不呼叫繼承而來之存取器；檢核通過之複本即為寫入者。繼承而來之資料屬性不寫入，其字串仍受檢。
 - **單一擁有者**：wsemi（1.9.24 起）之 `chkOrmStr`、`chkOrmData`；契約案例表 `wsemi/src/_cvOrmStrCases.mjs`，各套件測試逐案對公開 API 執行（建議檔名 `unit-wellformed.test.mjs` 或 `api-wellformed.test.mjs`）。
 - **設計（只文件化）**：w-orm-reladb 之 mssql 方言與 w-orm-mdb（Jet）之字串相等由資料庫排序規則決定，良構字串亦可能相等（`'a'`、`'a'+emoji`、`'a'+U+FFFD`），與 T11.4 之大小寫差異同族；精確比對須以二進位排序規則建表。
 - **既有資料不遷移**：各 README 載明檢出法與清除路徑。
@@ -606,10 +611,10 @@ delAll(find)        → { n, nDeleted, ok }
 6. 成功路徑 `ok` 恆為 `1`，不由驅動層旗標推導；`ok: 0` 必附 `err`；單筆失敗不中斷整批。
 7. `save` 更新既有列時，給了之欄整個取代、未給之欄保留；「內容相同」採**合併後比對**，基準寫進註解；值為 `undefined` 之欄視為未給，不參與比對亦不寫成 `null`；同批同主鍵依輸入次序套用，以最後一筆為準。
 8. `del` 對未帶有效主鍵者不送查詢，直接回 `ok: 0` + `err`。
-9. 輸入無效之回傳依 T5，`[{}]` 視為一列沒有主鍵之資料，空批仍檢核選項；讀取函數無副作用（T9）。
+9. 輸入無效之回傳依 T5，`[{}]` 視為一列沒有主鍵之資料，批次中有不是物件之元素者整批 `reject`，空批仍檢核選項；讀取函數無副作用（T9）。
 10. 提供 `opt.autoGenPk` 且預設為 `true`；同一物件於批內出現多次而未帶主鍵者各自補值；為 `false` 時不產生主鍵值，未帶有效主鍵者 `reject`；不得於 `option` 逐次覆寫。符合 T6 例外而完全不提供該設定者（主鍵具業務語義，或套件無從得知主鍵型別），已於「各套件符合狀態」載明所依據之情形與理由。
 11. README 依 T8 宣告併發保證範圍，無法保證者載明後果、實測依據與迴避方式。
-12. 依 T10 發出 `change` 與 `error` 事件，參數形狀為 `(mode, data, res)` 與 `(mode, data, err)`；所採用之 `EventEmitter` 無「`'error'` 於無監聽者時拋出」之語義；每一處 `emit` 皆以 try/catch 包覆；正常結果不發出 `error`；事件所送出之資訊皆另有正規管道，移除全部事件後呼叫端仍能取得完整資訊。
+12. 依 T10 發出 `change` 與 `error` 事件，參數形狀為 `(mode, data, res)` 與 `(mode, data, err)`；所採用之 `EventEmitter` 無「`'error'` 於無監聽者時拋出」之語義；事件一律經 wsemi 之 `evEmit` 派發，`async` 訂閱函數之拒絕不成為未處理之拒絕，一個訂閱函數出錯時其餘照常收到；正常結果不發出 `error`；事件所送出之資訊皆另有正規管道，移除全部事件後呼叫端仍能取得完整資訊。
 13. `insertBulk` 語義為「衝突即整批 reject 且不寫入任何一筆」而非 `insert` 之加速版，未以別名或轉呼叫實作；寫入於該後端會被拆為多次送出者已以交易包覆並驗證回滾，無交易可用而採補償動作者已載明其限制；實作方式與是否具效能優勢已於「各套件符合狀態」載明。
 14. 測試須涵蓋：同批重複主鍵、主鍵不存在、合併後內容相同、只給部份欄位且值相同、`autoInsert` 兩種取值、`autoGenPk` 兩種取值（含 `false` 且未帶主鍵須 `reject`）、單筆失敗、未帶有效主鍵、`delAll` 帶條件且僅部份命中，以及**同一操作於有註冊與未註冊 `error` 監聽兩種情況下回傳值完全相同**。提供 `insertBulk` 者另須涵蓋：無衝突時 `nInserted` 等於 `n`、撞既有主鍵時整批 `reject`、同批重複主鍵時整批 `reject`，以及**失敗後資料表無任何新增**。`insert` 之 `returnList` 另須涵蓋：兩種取值下之形狀、開啟時與輸入等長保序且對位正確、同批重複主鍵僅首筆 `nInserted` 為 `1`、`filter` 計數等於聚合模式之 `nInserted`、輸入無效回 `[]`、逐筆元素鍵集合恰為 `{n, nInserted, ok}`。寫入函數另須涵蓋（2026-12-26 增訂）：`[row, row]` 而未帶主鍵、`save` 之 `undefined` 欄（現值已有該欄與沒有該欄兩種）、`[{}]`、空批配無效選項、`save` 同批同主鍵。
 
@@ -631,9 +636,11 @@ delAll(find)        → { n, nDeleted, ok }
 
 **儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.127）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者，與三鍵之任一段以點結尾者，於 `open()` 之前拋錯，不建立任何資料夾。`save` 之 `option.autoInsert`、`option.merge` 之值不可讀者整批 `reject`。
 
+**2026-12-28 之增訂（T5 之元素、T10.1 第 3 條、T12 之檢核）：已套**（晚於 1.0.129）。`opt.useCache` 之快取於同一行程內對同一資料表之任何寫入後皆失效，不論由哪個實例寫入、儲存路徑以何種寫法給予。
+
 **二進位值：已實作**（2026-12-26，晚於 1.0.123）。型別陣列、`DataView`、`ArrayBuffer` 與 `SharedArrayBuffer` 以位元組存入，讀回為 `Buffer`，不論深度；`Blob`（含 `File`）之內容只能非同步取得，`insert`、`insertBulk`、`save` 任一筆含之者（不論深度）整批 `reject`（`can not <函數名> by data[k] which contains a Blob`）且不寫入任何一筆（`SharedArrayBuffer` 與 `Blob` 二項晚於 1.0.124；修正前不報錯而讀回空物件）。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），本即無「`'error'` 於無監聽者時拋出」之語義，符合 T10.1 第 2 條且無須改動。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`emitChange` 於有 `change` 訂閱者時傳入 `res` 之複本，訂閱者改寫之亦不影響回傳結果（T10.1 第 4 條）。`save`、`del` 之逐筆事件先緩存，於整批定案後、整批 `change` 之前依序發出，整批 `reject` 者不發出（2026-10-12；修正前逐筆即發，整批性錯誤發生於中途時與 T10.1 第 1 條、T10.2 牴觸）。寫交易失敗之筆不發出 `insert` 事件（修正前交易回調內已設之旗標未重設）。
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），本即無「`'error'` 於無監聽者時拋出」之語義，符合 T10.1 第 2 條且無須改動。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，經 wsemi 之 `evEmit` 派發而符合 T10.1 第 3 條（2026-12-28 起），`err` 一律經 `getErrMsg` 轉為字串。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`emitChange` 於有 `change` 訂閱者時傳入 `res` 之複本，訂閱者改寫之亦不影響回傳結果（T10.1 第 4 條）。`save`、`del` 之逐筆事件先緩存，於整批定案後、整批 `change` 之前依序發出，整批 `reject` 者不發出（2026-10-12；修正前逐筆即發，整批性錯誤發生於中途時與 T10.1 第 1 條、T10.2 牴觸）。寫交易失敗之筆不發出 `insert` 事件（修正前交易回調內已設之旗標未重設）。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值；為 `false` 時 `insert` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`del` 不受此設定影響。
 
@@ -992,9 +999,11 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 
 **儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.116）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者，`opt.url` 之任一段以點結尾者，與 `opt.db`、`opt.cl` 含冒號者，於建立任何檔案之前拋錯；既有檔案內之鍵不變。`save` 之 `option.autoInsert` 之值不可讀者整批 `reject`。
 
-**輸入於呼叫當下複製（T12）：已套**（2026-12-27，晚於 1.0.116；此前資料與選項於輪到該次操作時才讀取，等候期間呼叫端改動原物件者，存入改動後之內容）。`insert`、`insertBulk`、`save`、`del` 之資料與選項、`select` 與 `delAll` 之條件於呼叫當下讀取並複製，檢核與寫入用同一份複本；資料與選項不可讀者之 `reject` 與 `error` 事件仍於輪到該次操作時發出，條件不合者則於呼叫當下發出，次序與次數皆不變。不複製而沿用原物件者：`Error`、`URL`、`URLSearchParams` 與帶自訂 `Symbol.toStringTag` 之物件，呼叫後改動其內容者仍會存入改動後之內容，README 已載明。
+**2026-12-28 之增訂（T5 之元素、T10.1 第 3 條、T12 之檢核）：已套**（晚於 1.0.119）。同一次更新另有：同一資料庫檔之不同寫法（大小寫〔Windows〕、`.`、`..`、經目錄連結）共用同一佇列；`opt.useCache` 之快取於同一行程內對同一資料表之任何寫入後皆失效；資料庫檔之根不是物件、或該資料表之值不是陣列者，任何操作整批 `reject` 而不寫檔；含 `BigInt` 之寫入一律整批 `reject`，不論其後是否需要寫檔；列之 `toJSON` 之輸出沒有同一 `id` 者拒絕（`insert`、`insertBulk` 整批 `reject`，`save` 該筆 `ok: 0`），訊息同 w-orm-lmdb。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用（改用前本套件僅發出 `change` 而未發 `error`，故該語義尚未致災，惟依規格補齊 `error` 事件後即會使未註冊監聽之呼叫端行為分歧）。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值（2026-12-27，晚於 1.0.116）。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
+**輸入於呼叫當下複製（T12）：已套**（2026-12-27，晚於 1.0.116；此前資料與選項於輪到該次操作時才讀取，等候期間呼叫端改動原物件者，存入改動後之內容）。`insert`、`insertBulk`、`save`、`del` 之資料與選項、`select` 與 `delAll` 之條件於呼叫當下讀取並複製，檢核與寫入用同一份複本；資料與選項不可讀者之 `reject` 與 `error` 事件仍於輪到該次操作時發出，條件不合者則於呼叫當下發出，次序與次數皆不變。欄位值不複製而沿用原物件者：`Error`、`URL`、`URLSearchParams` 與帶自訂 `Symbol.toStringTag` 之物件，呼叫後改動其內容者仍會存入改動後之內容，README 已載明；列本身帶自訂 `Symbol.toStringTag` 者照常複製其自有欄位。
+
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條；Node 內建之 `events.EventEmitter` 具該拋出語義，已停止使用（改用前本套件僅發出 `change` 而未發 `error`，故該語義尚未致災，惟依規格補齊 `error` 事件後即會使未註冊監聽之呼叫端行為分歧）。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，經 wsemi 之 `evEmit` 派發而符合 T10.1 第 3 條（2026-12-28 起），`err` 一律經 `getErrMsg` 轉為字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值（2026-12-27，晚於 1.0.116）。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。
 
 逐筆之 `error` 事件係於**整批寫檔成功之後**依輸入順序發出，而非於逐筆處理當下：本套件之逐筆結果須待整檔寫回成功方為定案，寫檔失敗者整批 `reject` 而不回傳逐筆結果，故此順序方符合 T10.1 第 4 項「須於結果定案之後發出」，且逐筆 `error` 仍恆早於整批 `change`。
 
@@ -1038,9 +1047,11 @@ T8 已完成：README 已宣告兩範圍之適用情形。**單一行程內併�
 
 **儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.114）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者，與三鍵之任一段以點結尾者，於開啟資料庫之前拋錯，不建立任何資料夾。`save` 之 `option.autoInsert` 之值不可讀者整批 `reject`。
 
-**輸入於呼叫當下複製（T12）：已套**（2026-12-27，晚於 1.0.114；此前資料與選項於輪到該次操作時才讀取，等候期間呼叫端改動原物件者，存入改動後之內容）。`insert`、`insertBulk`、`save`、`del` 之資料與選項、`select` 與 `delAll` 之條件於呼叫當下讀取並複製，檢核與寫入用同一份複本；資料與選項不可讀者之 `reject` 與 `error` 事件仍於輪到該次操作時發出，條件不合者則於呼叫當下發出，次序與次數皆不變。不複製而沿用原物件者：`Error`、`URL`、`URLSearchParams` 與帶自訂 `Symbol.toStringTag` 之物件，呼叫後改動其內容者仍會存入改動後之內容，README 已載明。
+**2026-12-28 之增訂（T5 之元素、T10.1 第 3 條、T12 之檢核）：已套**（晚於 1.0.117）。`select`、`delAll` 之條件以字串限定 `id`（等值、`$eq`、`$in`，於最上層或最上層之 `$and` 內）者，只讀取該些主鍵之列而不讀整表，次序同整表讀取；開啟 `opt.useCache` 之 `select` 除外。同一次更新另有：含 `BigInt` 之寫入一律整批 `reject`，不論其後是否需要寫入；列之 `toJSON` 之輸出沒有同一 `id` 者拒絕（`insert`、`insertBulk` 整批 `reject`，`save` 該筆 `ok: 0`），訊息同 w-orm-lmdb。
 
-T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，try/catch 由該二處統一保證，`err` 一律經 `getErrMsg` 轉為字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值（2026-12-27，晚於 1.0.114）。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。改版前本套件僅發出 `change` 而完全未發 `error`。
+**輸入於呼叫當下複製（T12）：已套**（2026-12-27，晚於 1.0.114；此前資料與選項於輪到該次操作時才讀取，等候期間呼叫端改動原物件者，存入改動後之內容）。`insert`、`insertBulk`、`save`、`del` 之資料與選項、`select` 與 `delAll` 之條件於呼叫當下讀取並複製，檢核與寫入用同一份複本；資料與選項不可讀者之 `reject` 與 `error` 事件仍於輪到該次操作時發出，條件不合者則於呼叫當下發出，次序與次數皆不變。欄位值不複製而沿用原物件者：`Error`、`URL`、`URLSearchParams` 與帶自訂 `Symbol.toStringTag` 之物件，呼叫後改動其內容者仍會存入改動後之內容，README 已載明；列本身帶自訂 `Symbol.toStringTag` 者照常複製其自有欄位。
+
+T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`），其於 `'error'` 無監聽者時僅回傳 `false` 而不拋出，符合 T10.1 第 2 條。全部事件收斂於共用之 `emitChange(mode, data, res)` 與 `emitError(mode, data, err)` 兩函數，經 wsemi 之 `evEmit` 派發而符合 T10.1 第 3 條（2026-12-28 起），`err` 一律經 `getErrMsg` 轉為字串。`change` 之 `res` 為複本，監聽者改寫之不影響回傳值（2026-12-27，晚於 1.0.114）。`change` 之逐筆函數以整批為單位發出一次，`save` 之逐筆插入另發 `mode` 為 `insert` 之事件；`error` 於七函數皆發出，整批性錯誤於 `reject` 之前、逐筆失敗於該筆定案後各一次。`insert` 全數已存在、`save` 合併後內容相同、`del` 主鍵未命中、`delAll` 條件無命中、`selectByPk` 查無數據皆為正常結果而不發 `error`。改版前本套件僅發出 `change` 而完全未發 `error`。
 
 `opt.autoGenPk` 預設為 `true`，以 `genIDSeq()` 產生主鍵值（UUIDv7 格式之 36 碼字串，其單調遞增之特性令主鍵接近順序遞增，於 LevelDB 之有序鍵空間下寫入局部性較佳）；為 `false` 時 `insert`、`insertBulk` 與 `save` 皆不補值，未帶有效主鍵者以 `Promise.reject` 拋出整批性錯誤。主鍵檢查以共用之 `procPk` 於任何寫入之前一次完成，故整批 `reject` 時同批之有效筆數亦不會被寫入。`autoGenPk` 僅為建構層設定，各寫入函數之 `option` 未提供覆寫。`del` 不受此設定影響。**不採 T6 之例外**：主鍵欄位固定為 `id`、無業務語義、型別固定為字串，例外之兩種情形皆不成立。改版前係以 `genID()` 補值且無此設定。
 
@@ -1056,7 +1067,7 @@ T8 已完成：README 已宣告兩範圍之適用情形。**單一行程內併�
 
 `opt.useCache` 開啟時，`select` 之快取為行程內狀態，本實例之寫入會重設快取；`selectByPk` 與 `delAll` 一律直讀資料庫而不經快取——前者本即為單鍵直讀，後者不得依過期數據決定刪除對象。該選項預設關閉，且已於類別註解與 README 載明適用於單程序操作。
 
-**close() 後之快速失敗：已實作**（T4「實例已關閉」條）。本套件於建構時開啟 level 實例並保有跨呼叫之行程內狀態，且因獨佔鎖之故用畢須 `close()` 方能令該目錄再被開啟，故「實例已關閉」之狀態確實存在。七函數入口共用 `procClosed` 守門，`close()` 後再操作一律於入口立即以整批性錯誤 `reject`（訊息明示 closed，並依 T10.3 發出 `error` 事件），不與「查無資料」同形；`selectByPk` 之守門置於「主鍵值無效回 `null`」之判定之前。`waitOpen` 另作為縱深防禦：其等待條件納入終態（`closed`）並於等待後複檢實際狀態，故**開啟失敗者亦快速失敗**——此點於本後端尤其必要，目錄被他者持有而開啟失敗時 `status` 直接為終態 `closed`，改版前之 `waitFun(() => status === 'open')` 無參數等待將空轉約 200 秒並逐輪 `console.log`，且其後 `getValue` 之 catch 吞下 `LEVEL_DATABASE_NOT_OPEN` 而使 `del` 靜默回「主鍵未命中」之正常結果（fail-open）。
+**close() 後之快速失敗：已實作**（T4「實例已關閉」條）。本套件於建構時開啟 level 實例並保有跨呼叫之行程內狀態，且因獨佔鎖之故用畢須 `close()` 方能令該目錄再被開啟，故「實例已關閉」之狀態確實存在。七函數入口共用 `procClosed` 守門，`close()` 後再操作一律於入口立即以整批性錯誤 `reject`（訊息明示 closed，並依 T10.3 發出 `error` 事件），不與「查無資料」同形；`selectByPk` 之守門置於「主鍵值無效回 `null`」之判定之前。守門只看 `close()` 呼叫當下所設之旗標，故呼叫後、後端關閉完成前之操作亦拒絕，先前送出者照常完成。`waitOpen` 處理未能開啟者：其等待條件納入終態（`closed`）並於等待後複檢實際狀態，故**開啟失敗者亦快速失敗**，各操作之 `Error` 帶 `code` `LEVEL_DATABASE_NOT_OPEN`；等待以 10 秒為限，逾時者亦以 `Error` `reject`——此點於本後端尤其必要，目錄被他者持有而開啟失敗時 `status` 直接為終態 `closed`，改版前之 `waitFun(() => status === 'open')` 無參數等待將空轉約 200 秒並逐輪 `console.log`，且其後 `getValue` 之 catch 吞下 `LEVEL_DATABASE_NOT_OPEN` 而使 `del` 靜默回「主鍵未命中」之正常結果（fail-open）。
 
 **`insertBulk`：已實作。** 全有全無無須交易亦無須補償動作：主鍵檢查（含同批重複，以隨檢查同步更新之對照表偵測）於**任何寫入之前**一次完成，衝突即於此拋出而尚未寫入任何一筆；通過檢查者以**單次** `client.batch()` 寫入，而 LevelDB 之 WriteBatch 為原子且不會被拆為多次送出，故不存在「前段已落盤」之情形。未以 `insert` 之別名或轉呼叫實作——`insert` 於撞既有主鍵時跳過該筆並續行，`insertBulk` 則於首次撞及即中止整批且不寫入，兩者之流程與衝突政策各自獨立。已測試涵蓋撞既有主鍵、同批重複主鍵、201 筆之批次末筆衝突，皆斷言筆數增量為 0 且既有數據未被改動。
 

@@ -47,7 +47,7 @@ describe('diagsite', function() {
 
         it('R-DIAG-01-9 src內無自寫之診斷或遮罩模組(getDiag.mjs已刪), 診斷與遮罩一律用wsemi之共用函數', function() {
             let files = fs.readdirSync(dirSrc).sort()
-            assert.deepStrictEqual(files, ['WOrmLmdb.mjs', 'chkStoreOpt.mjs', 'cloneRows.mjs', 'dropUndefined.mjs', 'hasRows.mjs', 'reqMingo.js', 'segGate.mjs', 'viewsToBytes.mjs'])
+            assert.deepStrictEqual(files, ['WOrmLmdb.mjs', 'chkStoreOpt.mjs', 'cloneRows.mjs', 'copyRows.mjs', 'dropUndefined.mjs', 'hasRows.mjs', 'reqMingo.js', 'segGate.mjs', 'viewsToBytes.mjs'])
             assert.ok(text.includes('import getDiag from \'wsemi/src/getDiag.mjs\''))
             assert.ok(text.includes('import getDiagSecrets from \'wsemi/src/getDiagSecrets.mjs\''))
             assert.ok(!/getDiag\.mjs'/.test(text.replace(/wsemi\/src\/getDiag\.mjs'/g, '')), '不得匯入本地之getDiag.mjs')
@@ -107,7 +107,7 @@ describe('diagsite', function() {
                 'return Promise.reject(new Error(msg))',
                 'return Promise.reject(new Error(msg))',
             ])
-            assert.strictEqual(count(/\bthrow (?!mkErr|mkInErr|bad|diag\.err|err\b|new Error\()/g), 0, 'throw之對象只可為mkErr、mkInErr(入口階段之mkErr, error事件之data為null)、bad、diag.err、err(重拋)')
+            assert.strictEqual(count(/\bthrow (?!mkErr|bad|diag\.err|err\b|new Error\()/g), 0, 'throw之對象只可為mkErr、bad、diag.err、err(重拋)')
         })
 
         it('R-DIAG-01-9 reject出口全集: Promise.reject之對象只可為檢核錯誤err(cvOrmFind, 2處)、已遮罩之res、或固定包裝new Error(msg)', function() {
@@ -119,9 +119,11 @@ describe('diagsite', function() {
             assert.strictEqual(n('res'), 8, 'select、selectByPk、insert、insertBulk、save、del、delAll與入口階段之rejectIn(R-READABLE-01, res已經outErr)')
         })
 
-        it('R-DIAG-01-9 \'error\'事件出口全集: 只有emitError一處, 其訊息引數取自getErrMsg(已遮罩之值或本套件自身之固定訊息)', function() {
-            assert.strictEqual(count(/\.emit\('error'/g), 1)
-            assert.strictEqual(count(/ee\.emit\('error', mode, data, getErrMsg\(err\)\)/g), 1)
+        it('R-DIAG-01-9 \'error\'事件出口全集: 只有emitError一處, 其訊息引數取自getErrMsg(已遮罩之值或本套件自身之固定訊息); 事件一律經wsemi之evEmit發送(R-EVSEND-01)', function() {
+            assert.strictEqual(count(/\.emit\(/g), 0)
+            assert.strictEqual(count(/evEmit\(/g), 2)
+            assert.strictEqual(count(/evEmit\(ee, 'error', \[mode, data, getErrMsg\(err\)\], \{/g), 1)
+            assert.strictEqual(count(/evEmit\(ee, 'change', \[mode, data, cloneDeep\(res\)\], \{/g), 1)
         })
 
     })

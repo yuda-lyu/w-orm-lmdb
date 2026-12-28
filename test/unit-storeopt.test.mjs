@@ -53,16 +53,11 @@ describe('storeopt', function() {
             assert.deepEqual(bad[`opt.${key} has a lone surrogate`], [`invalid opt.${key}: string contains lone surrogate`, []])
         })
 
-        it(`opt.${key} has a NUL: not refused here, left to the file system`, async function() {
-            let msg = ''
-            try {
-                let wo = WOrm({ url: path.join(mkDir(), 'u'), db: 'd', cl: 'c', [key]: path.join(mkDir(), 'a\u0000b') })
-                await wo.close?.()
-            }
-            catch (err) {
-                msg = err.message
-            }
-            assert.ok(!msg.startsWith('invalid opt'), msg)
+        it(`opt.${key} has a NUL: passes the option checks, then constructing throws the error of the file system and creates nothing`, function() {
+            let d = mkDir()
+            let loc = { url: 'u', db: 'd', cl: 'c', [key]: 'a\u0000b' }
+            assert.throws(() => WOrm({ ...loc, url: path.join(d, loc.url) }), { code: 'ERR_INVALID_ARG_VALUE' })
+            assert.deepEqual(fs.readdirSync(d), [])
         })
 
         it(`opt.${key} of whitespace only is used as given`, async function() {

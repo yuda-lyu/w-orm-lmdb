@@ -13,7 +13,7 @@ import WOrm from '../src/WOrmLmdb.mjs'
 //lmdb能力: doc=可帶任意欄位名與巢狀結構; 無GridFS(group='gfs'與need含'gfs'者略過)
 describe('wellformed', function() {
     let root = './test/_tmp/wellformed'
-    let { cases, forms, reasons } = cvStrCases
+    let { cases, next, forms, reasons } = cvStrCases
 
     //mk, 案例表之文件工廠(夾具: 字串型主鍵欄id與字串欄name)
     let mk = (id, extra) => ({ id, name: 'n', ...extra })
@@ -97,6 +97,15 @@ describe('wellformed', function() {
             let evs = []
             wo.on('error', (mode, data, err) => evs.push({ mode, err }))
 
+            //listen, 案例所附之訂閱函數(增補案例next), 計次以證明確有施壓
+            let nCalls = 0
+            if (c.listen) {
+                wo.on(c.listen.event, (...a) => {
+                    nCalls++
+                    return c.listen.fn(...a)
+                })
+            }
+
             let r = null
             let rej = null
             try {
@@ -108,6 +117,9 @@ describe('wellformed', function() {
             }
             catch (err) {
                 rej = err
+            }
+            if (c.listen) {
+                assert.strict.ok(nCalls >= c.listen.minCalls, 'listener was not called')
             }
 
             if (e.kind === 'free') {
@@ -177,7 +189,8 @@ describe('wellformed', function() {
     }
 
     //案例分組: 單元層(group='str'與'data')由wsemi自身測試執行, 本套件只跑API層
-    let apiCases = cases.filter((v) => v.group !== 'str' && v.group !== 'data')
+    //增補案例next: 繼承存取器(need含inh)與事件訂閱者(need含event)之案, 皆具備而不略過
+    let apiCases = [...cases, ...next].filter((v) => v.group !== 'str' && v.group !== 'data')
     let againCases = apiCases.filter((v) => ['id', 'single', 'val', 'order'].includes(v.group))
     let mergeCases = apiCases.filter((v) => v.api === 'save')
 
@@ -561,140 +574,45 @@ describe('wellformed', function() {
         })
     })
 
-    describe('lmdb特有: save更新既有列時之繼承存取器(只寫入自有欄位)', function() {
-        //類別實例(原型非Object.prototype)上之可列舉存取器: cloneDeep保留原型故仍在複本上, 入口之檢核會讀取之而拒絕其不良構之值;
-        //比對與寫入只用自有可列舉欄位, 故其值不存入; 存取器被讀取時可改寫自有欄位, 故實際寫入者於交易內再檢核一次
-        let mkInh = (id, vals) => {
-            let n = 0
-            let proto = {
-                get flip() {
-                    let v = vals[Math.min(n, vals.length - 1)]
-                    n++
-                    return v
-                }
-            }
-            let d = Object.create(proto)
-            d.id = id
-            d.name = 'n'
-            return d
-        }
+    describe('原型上之存取器(只檢核與寫入自有欄位, 不執行使用端之程式, 帳本R-OWNDATA-01)', function() {
 
-        it('繼承存取器首次讀回良構值、其後讀回孤立代理: 通過檢核, 只存入自有欄位', async function() {
-            let wo = freshBackend()
-            try {
-                await wo.insert({ id: 'g1', name: 'pre' })
-                let r = await wo.save([mkInh('g1', ['ok', 'bad\uD800'])])
-                assert.strict.deepStrictEqual(r, [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }])
-                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'n' })
-            }
-            finally {
-                await wo.close()
-            }
+        it('增補案例next已納入', function() {
+            assert.strict.ok(next.length >= 9)
+            assert.strict.ok(next.every((c) => apiCases.includes(c)))
         })
 
-        it('繼承存取器於入口檢核讀取時把自有欄位改寫為孤立代理: 由交易內之檢核擋下, 該筆ok:0附err, 原記錄不變', async function() {
-            let wo = freshBackend()
-            try {
-                await wo.insert({ id: 'g1', a: 'pre' })
-                let proto = {
-                    get flip() {
-                        this.a = 'bad\uD800'
+        for (let opt of [{}, { merge: false }]) {
+            it(`save更新(${JSON.stringify(opt)}): 可列舉之存取器不論回傳何值或於讀取時改寫自有欄位, 皆讀取0次, 只存入自有欄位`, async function() {
+                let gets = {
+                    '回良構值': () => 'ok',
+                    '回孤立代理': () => 'bad\uD800',
+                    '改寫自有欄位': (self) => {
+                        self.name = 'bad\uD800'
                         return 'ok'
-                    }
+                    },
                 }
-                let r = await wo.save([Object.assign(Object.create(proto), { id: 'g1', a: 'new' })])
-                assert.strict.deepStrictEqual(r.map((v) => v.ok), [0])
-                assert.strict.equal(r[0].err, 'invalid data: string contains lone surrogate at [data[0].a]')
-                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', a: 'pre' })
-            }
-            finally {
-                await wo.close()
-            }
-        })
-
-        it('繼承存取器自第k次讀取起回孤立代理(k=1..6): 該筆拒收且原記錄不變, 或只寫入自有欄位', async function() {
-            let nRej = 0
-            let nOk = 0
-            for (let kBad = 1; kBad <= 6; kBad++) {
-                let wo = freshBackend()
-                try {
-                    await wo.insert({ id: 'g1', name: 'pre' })
-                    let n = 0
-                    let proto = {
-                        get flip() {
-                            n++
-                            return n >= kBad ? 'bad\uD800' : 'ok'
+                for (let [name, f] of Object.entries(gets)) {
+                    let wo = freshBackend()
+                    try {
+                        await wo.insert({ id: 'g1', name: 'pre' })
+                        let n = 0
+                        let proto = {
+                            get flip() {
+                                n++
+                                return f(this)
+                            }
                         }
+                        let r = await wo.save([Object.assign(Object.create(proto), { id: 'g1', name: 'n' })], opt)
+                        assert.strict.deepStrictEqual(r, [{ n: 1, nInserted: 0, nModified: 1, ok: 1 }], name)
+                        assert.strict.equal(n, 0, name)
+                        assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'n' }, name)
                     }
-                    let d = Object.create(proto)
-                    d.id = 'g1'
-                    d.name = 'n'
-                    let r = await wo.save([d])
-                    let row = await wo.selectByPk('g1')
-                    if (r[0].ok === 0) {
-                        nRej++
-                        assert.strict.equal(r[0].err, 'invalid data: string contains lone surrogate at [data[0].flip]', `k=${kBad}`)
-                        assert.strict.deepStrictEqual(row, { id: 'g1', name: 'pre' }, `k=${kBad}`)
-                    }
-                    else {
-                        nOk++
-                        assert.strict.deepStrictEqual(row, { id: 'g1', name: 'n' }, `k=${kBad}`)
+                    finally {
+                        await wo.close()
                     }
                 }
-                finally {
-                    await wo.close()
-                }
-            }
-            assert.strict.ok(nRej >= 1 && nOk >= 1, `both outcomes should occur: rejected ${nRej}, written ${nOk}`)
-        })
-
-        it('merge:false覆寫路徑: 繼承存取器之值不被編碼寫入(msgpack只編碼自有屬性, 本路徑不再檢核之前提), 寫入者不含該屬性且良構', async function() {
-            let wo = freshBackend()
-            try {
-                await wo.insert({ id: 'g1', name: 'pre' })
-                for (let vals of [['ok'], ['bad\uD800'], ['ok', 'bad\uD800']]) {
-                    let r = await wo.save([mkInh('g1', vals)], { merge: false })
-                    let row = await wo.selectByPk('g1')
-                    if (r[0].ok === 0) {
-                        //首次讀取即為孤立代理者於預先檢核被拒
-                        assert.strict.equal(r[0].err, 'invalid data: string contains lone surrogate at [data[0].flip]')
-                    }
-                    else {
-                        assert.strict.deepStrictEqual(row, { id: 'g1', name: 'n' })
-                    }
-                }
-            }
-            finally {
-                await wo.close()
-            }
-        })
-
-        it('繼承存取器恆回良構值: 只存入自有欄位, 不存入繼承之值', async function() {
-            let wo = freshBackend()
-            try {
-                await wo.insert({ id: 'g1', name: 'pre' })
-                let r = await wo.save([mkInh('g1', ['ok'])])
-                assert.strict.deepStrictEqual(r.map((v) => v.ok), [1])
-                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'n' })
-            }
-            finally {
-                await wo.close()
-            }
-        })
-
-        it('繼承存取器於檢核時即回孤立代理: 該筆ok:0附err(檢核先於讀取與寫入)', async function() {
-            let wo = freshBackend()
-            try {
-                await wo.insert({ id: 'g1', name: 'pre' })
-                let r = await wo.save([mkInh('g1', ['bad\uD800'])])
-                assert.strict.deepStrictEqual(r.map((v) => v.ok), [0])
-                assert.strict.equal(r[0].err, 'invalid data: string contains lone surrogate at [data[0].flip]')
-                assert.strict.deepStrictEqual(await wo.selectByPk('g1'), { id: 'g1', name: 'pre' })
-            }
-            finally {
-                await wo.close()
-            }
-        })
+            })
+        }
     })
 
     describe('已知限制(帳本記載)', function() {

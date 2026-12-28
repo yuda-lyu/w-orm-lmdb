@@ -53,3 +53,7 @@
 | 2026-12-28 | 自有套件 | wsemi(`cloneData`) | #47 已分離(內容已轉移至他處)之型別陣列、`DataView`、`ArrayBuffer` 複製為長度 0 而不拋錯,使用端會把遺失之資料當成空值.建議於 JSDoc 載明;需要拒絕者須自行先試讀 | `src/cloneRows.mjs` 之 `copyBytes`;`test/unit-bufcopy.test.mjs` |
 | 2026-12-28 | 自有套件 | w-orm-lmdb(寫入) | #48 已分離之 `Buffer` 向來存成空值而沒有提示,型別陣列、`DataView`、`ArrayBuffer` 已分離者則整批拒絕.已裁示並處置(2026-12-28,晚於 1.0.128): 一致改為整批拒絕 | 帳本 R-VIEWBYTES-01;本輪改前改後比對 |
 | 2026-12-28 | 自有套件 | w-orm-level(`select`、`delAll`) | #49 承 #42: 已評估,可比照以主鍵取列.取回後依鍵之 UTF-8 位元組排序,`$in` 重複者去除;不需處理鍵長上限與 U+FFFD.差異有二: 他列無法解碼時不再整批失敗,鍵與列內 `id` 不同者不能以列內之 `id` 查得.量測 20,000 列由 42 毫秒降為 0.1 毫秒;工作量約半輪至一輪 | 第 1685 項報告〈另評估〉;w-orm-level `src/WOrmLevel.mjs:782`、`:1704` |
+| 2026-12-28 | 自有套件 | wsemi(`chkOrmData`) | #50 以 `for…in` 走訪,會讀取原型上之可列舉存取器而執行呼叫端之程式;請加「只走自有可列舉鍵」之選項(預設不變).本套件族現於複製時先遮蔽存取器 | 帳本 `rulebook_evt.md` R-OWNDATA-01 |
+| 2026-12-28 | 自有套件 | wsemi(`cloneData`) | #51 承 #47: 另掛於型別陣列、`DataView` 上之自有屬性不複製,他領域之值保留他領域之原型;兩者請於 JSDoc 寫明 | `src/cloneRows.mjs`、帳本 `rulebook_evt.md` R-OWNDATA-01 |
+| 2026-12-28 | 自有套件 | wsemi 或 w-orm 共用層(共用函數候選) | #52 `src/copyRows.mjs`(遮蔽存取器、換他領域之原型)、`src/hasRows.mjs`(`isRow`)、`src/cloneRows.mjs`、`src/dropUndefined.mjs` 於 w-orm-lowdb、w-orm-level、w-orm-lmdb 逐字相同,抽出時一併評估 | 帳本 `rulebook_evt.md`〈共用之檔〉 |
+| 2026-12-28 | 自有套件 | w-orm-level(`select`、`delAll`) | #53 承 #49: 已處置(ka1773),以字串限定主鍵之條件改以主鍵取列 | w-orm-level 帳本 `rulebook_evt.md` R-PKFIND-01 |

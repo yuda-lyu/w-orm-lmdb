@@ -285,26 +285,6 @@ describe('diagerr', function() {
             assert.deepStrictEqual(evs.map((v) => [v.mode, v.msg]), [['save', r1.ok[0].err], ['save', r2.ok[0].err], ['del', r3.ok[0].err]])
         })
 
-        //save只用自有可列舉欄位(R-SAVE-01規則10), 繼承存取器之值不進交易; 以其於入口檢核被讀取時改寫自有欄位, 令交易內之再檢核擋下
-        it('R-DIAG-01-7 save更新路徑之交易內再檢核(繼承存取器於入口檢核讀取時把自有欄位改寫為孤立代理): 本套件自身之err原樣, 回顯之欄名(含password=形式)不被遮', async function() {
-            let { w, evs } = mkW()
-            let key = `password=${PW}`
-            await w.insert({ id: 'g1', name: 'pre' })
-            let proto = {
-                get flip() {
-                    this[key] = 'bad\ud800'
-                    return 'ok'
-                },
-            }
-            let d = Object.create(proto)
-            d.id = 'g1'
-            d[key] = 'ok'
-            let r = await settle(w.save([d]))
-            assert.strictEqual(r.ok[0].ok, 0)
-            assert.strictEqual(r.ok[0].err, `invalid data: string contains lone surrogate at [data[0].${key}]`)
-            assert.deepStrictEqual(evs.map((v) => [v.mode, v.msg]), [['save', r.ok[0].err]])
-        })
-
         it('R-DIAG-01-7 select與delAll條件檢核: 訊息回顯欄名與運算子名(含token=、password=形式)原樣, error事件同源', async function() {
             let { w, evs } = mkW()
             let r1 = await settle(w.select({ [`password=${PW}`]: { $foo: 1 } }))

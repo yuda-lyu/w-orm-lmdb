@@ -1,3 +1,6 @@
+import { newLike } from './dropUndefined.mjs'
+
+
 //setOwn, 以定義屬性而非賦值加入欄位: 鍵名為__proto__者, 或原型上有同名之setter或唯讀屬性者, 賦值不會成為自有屬性
 let setOwn = (r, k, value) => {
     Object.defineProperty(r, k, { value, writable: true, enumerable: true, configurable: true })
@@ -61,7 +64,7 @@ let viewsToBytes = (value) => {
         if (ts === vs) {
             return v
         }
-        let r = Object.create(Object.getPrototypeOf(v))
+        let r = newLike(v)
         ks.forEach((k, i) => setOwn(r, k, ts[i]))
         return r
     }

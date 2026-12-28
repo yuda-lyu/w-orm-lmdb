@@ -63,6 +63,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import chkReadable from 'wsemi/src/chkReadable.mjs'
 import evem from 'wsemi/src/evem.mjs'
+import evEmit from 'wsemi/src/evEmit.mjs'
 import genIDSeq from 'wsemi/src/genIDSeq.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
@@ -76,8 +77,9 @@ import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
-import cloneRows, { cloneData } from './cloneRows.mjs'
-import hasRows from './hasRows.mjs'
+import { cloneData } from './cloneRows.mjs'
+import copyRows, { chkRows } from './copyRows.mjs'
+import hasRows, { isRow } from './hasRows.mjs'
 import dropUndefined from './dropUndefined.mjs'
 import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
 import { chkOpt, getLoc } from './chkStoreOpt.mjs'
@@ -89,6 +91,27 @@ let nSegRow = 200
 let msSeg = 4
 
 
+//kpVer, 各資料表之版次{ n }(行程層, 以資料表資料夾之真實路徑為鍵): 每次寫入操作後加一, 不論由哪個實例寫入, 供各實例判定其快取是否仍有效(帳本R-FILEKEY-01)
+let kpVer = new Map()
+
+
+//getVer, 取資料表之版次, storage為已存在之資料夾: 同一資料夾之不同寫法(相對與絕對、.與..、目錄連結)得同一個;
+//Windows之檔名不分大小寫, 故統一為小寫; 其他平台大小寫不同者為不同資料夾;
+//先由系統解析, 使目錄連結之後接..者與實際開啟之資料夾一致(path.resolve以字面消去.., 於Windows以外之平台會指到他處); 無法解析者依path.resolve
+let getVer = (storage) => {
+    let p = path.resolve(storage)
+    try {
+        p = fs.realpathSync.native(storage)
+    }
+    catch (err) {}
+    p = process.platform === 'win32' ? p.toLowerCase() : p
+    if (!kpVer.has(p)) {
+        kpVer.set(p, { n: 0 })
+    }
+    return kpVer.get(p)
+}
+
+
 /**
  * 操作資料庫(LMDB)
  *
@@ -96,11 +119,11 @@ let msSeg = 4
  * 事件僅為附加通知，其所送出之資訊皆另有正規管道(操作結果經resolve、整批性錯誤經reject、逐筆失敗經該筆之err欄位)，
  * 故不監聽亦能取得完整資訊，且監聽與否不改變任何操作之回傳值。
  *
- * change事件，參數為(mode, data, res)，於資料實際異動成功後發出：
+ * change事件，參數為(mode, data, res)，於操作整批成功後發出(含0筆異動，如主鍵全數已存在、未命中、內容相同；實際筆數看res)：
  * mode為操作別字串，可為'insert'、'insertBulk'、'save'、'del'、'delAll'；save內若逐筆走自動插入則該筆另發出mode為'insert'之事件，於整批定案後、整批事件之前發出。
  * data為本次操作之輸入數據，delAll固定為null。
  * res為本次操作之回傳結果之複本，改寫之不影響回傳結果。
- * 逐筆函數以整批為單位發出一次而不逐筆發出，select與selectByPk不發出本事件。
+ * 逐筆函數以整批為單位發出一次而不逐筆發出，select與selectByPk不發出本事件；無數據(如[])而回空結果者亦不發出。
  *
  * error事件，參數為(mode, data, err)，於操作發生錯誤時發出：
  * mode為操作別字串，可為'select'、'selectByPk'、'insert'、'insertBulk'、'save'、'del'、'delAll'、'backup'。
@@ -109,7 +132,9 @@ let msSeg = 4
  * 整批性錯誤於reject之前發出；逐筆失敗於整批定案後依序發出，每筆一次，整批因整批性錯誤而reject者不發出。
  * 註: 逐筆失敗時整批仍resolve，故收到本事件不表示該次呼叫失敗；正常結果(如查無數據、主鍵未命中、全數已存在)不發出本事件。
  *
- * 讀取(select、selectByPk，以及save、del、delAll內之讀取)可見本次呼叫前已提交之資料，含同一程序之其他實例與其他程序之提交；惟select於useCache開啟且快取命中時回傳快取。
+ * 每個訂閱函數皆會被呼叫；訂閱函數同步拋錯，或其回傳之Promise被拒絕者，各輸出一則診斷(見下述診斷輸出)，不影響本次操作之結果，亦不影響其餘訂閱函數。
+ *
+ * 讀取(select、selectByPk，以及save、del、delAll內之讀取)可見本次呼叫前已提交之資料，含同一程序之其他實例與其他程序之提交；惟select於useCache開啟且快取命中時回傳快取，快取不反映其他程序之提交。
  * select與delAll之條件於最上層(或最上層$and之任一項)以字串限定id者(等值、$eq、$in)，只讀取該些主鍵之列；其餘條件讀取整表，耗時隨列數與列之大小增加：select分段讀取而於各段之間讓出主執行緒，delAll則一次讀完，期間佔用主執行緒，詳見select。
  *
  * 主鍵(id)經LMDB鍵編碼後不可超過1978位元組(UTF-8；首字元碼小於28者另計1位元組跳脫)：insert與insertBulk遇之整批reject而不寫入任何一筆，save該筆ok為0；
@@ -140,15 +165,15 @@ let msSeg = 4
  * 主鍵只認自有可列舉之資料屬性(w-orm系列規則，R-PKOWN-01): 資料列之id為繼承(原型鏈上，如Object.create({ id })或類別原型上之getter、資料屬性，不論繼承值為字串、數字或物件)或自有不可列舉者，視為未帶：
  * autoGenPk為true時補新主鍵(自有可列舉之資料屬性，遮蔽原型上之值)，為false時依未帶整批reject(can not &lt;入口> by data[k] without valid id when autoGenPk is false)；
  * 繼承值不得被當成主鍵——不跳過、不撞鍵、不覆寫、不刪除庫內與繼承值同值之既有列，亦不寫入缺id欄之列。del對繼承之id視為未給(該筆ok為0並附invalid id: not a string at [data[k].id]，不刪除同值之既有列)。
- * 判定先以既有路徑取值，值為未帶即短路，只有值為給了才查是否自有可列舉(不呼叫getter、不多讀有效輸入)；selectByPk收純量，不適用。非主鍵欄之繼承欄位之處置不變。
+ * 繼承之存取器id不讀取，視為未帶；selectByPk收純量，不適用。非主鍵欄之繼承欄位之處置不變。
  *
  * 讀取即拋錯之輸入(w-orm系列規則，R-READABLE-01，wsemi之chkReadable): 呼叫端給的資料容器(data)、選項(opt與option及其成員returnList、autoInsert、merge、compact)與主鍵參數(selectByPk之pk)，其判斷函數判為無效之分支內，
  * 以chkReadable分辨「不可讀」(已撤銷之Proxy、Symbol.toStringTag拋錯者、ownKeys陷阱拋錯者、長度為1而[0]為存取器且拋錯之陣列)與「可讀而型別不符」：
  * 不可讀者依各入口原失敗通道拒絕，訊息為固定詞彙invalid &lt;名稱>: must be a readable value(名稱為opt、opt.&lt;名>、data、option、option.&lt;名>、pk；不含原例外文字與值)——
  * 建構為同步throw，insert、insertBulk、save、del、selectByPk與backup為error事件恰一次後reject(入口階段拒絕之error事件，其data為null，不把不可讀之值交給訂閱函數)，不寫入、不重設快取；
  * 可讀而型別不符者行為不變(輸入無效之通道：insert與insertBulk回{n:0,nInserted:0,ok:1}、returnList為true時insert回[]、save與del回[]、selectByPk回null、opt.useCache與opt.autoGenPk及非布林之option成員依預設；opt本身與opt.url、opt.db、opt.cl則拒絕，見上述決定儲存位置之設定)。
- * 存取器拋錯(容器可讀而其成員為拋錯之getter，chkReadable不呼叫存取器，於讀取處捕捉)同樣轉固定詞彙(invalid opt.&lt;名>、invalid option.&lt;鍵>: must be a readable value)而走原通道，不轉出存取器拋出之文字；資料列(類別實例)之原型上之id存取器拋錯者(本套件讀取主鍵時才拋)同轉invalid data: must be a readable value，整批reject(含del)、error事件之data為null；
- * 資料複製階段(cloneDeep)拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器)同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
+ * 存取器拋錯(容器可讀而其成員為拋錯之getter，chkReadable不呼叫存取器，於讀取處捕捉)同樣轉固定詞彙(invalid opt.&lt;名>、invalid option.&lt;鍵>: must be a readable value)而走原通道，不轉出存取器拋出之文字；
+ * 資料複製階段拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器，與緩衝區已分離之位元組值)同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
  * 複製處之拋錯不分辨原因：可讀而無法複製者與過深之巢狀(引擎之堆疊溢位)亦同轉invalid data: must be a readable value，走同一通道，不轉出引擎之錯誤文字。已關閉之實例收到資料容器不可讀之呼叫，error事件之data亦為null(可讀者仍為輸入數據)。
  *
  * 輸入之列與未給之欄(w-orm系列規則):
@@ -157,11 +182,14 @@ let msSeg = 4
  * 3. [{}]為一列沒有主鍵之資料：insert、insertBulk、save補id後寫入(autoGenPk為false者整批reject)，del該筆ok為0；[]、{}、[null]等無數據者回空結果，惟insert與save之option不可讀者仍整批reject；
  * 4. save同批內id相同者依輸入次序套用，以最後一筆為準；
  * 5. save更新既有之列時，有給之欄以新值整個取代，不分純量、陣列、物件，不往內合併；只要改物件欄之部分鍵者，先讀出再整欄寫回；存入後之內容與庫內相同者不寫入，nModified為0；option.merge為false者整筆覆寫；
- * 6. 型別陣列、DataView、ArrayBuffer與SharedArrayBuffer以位元組存入，讀回為Buffer(不論深度)；含Blob(含File)者，insert、insertBulk、save皆整批reject而不寫入任何一筆(can not &lt;入口> by data[k] which contains a Blob)。
+ * 6. 型別陣列、DataView、ArrayBuffer與SharedArrayBuffer以位元組存入，讀回為Buffer(不論深度)；含Blob(含File)者，insert、insertBulk、save皆整批reject而不寫入任何一筆(can not &lt;入口> by data[k] which contains a Blob)；
+ * 7. 是否為陣列只看Array.isArray；帶自訂型別標籤(Symbol.toStringTag)而有欄位之物件為一列，只存入其自有欄位；
+ * 8. insert、insertBulk、save之整批中有不是物件之元素(null、數字、字串、陣列、函數、Date與Map等內建型別)者，先於任何讀取與寫入整批reject，訊息為invalid data[&lt;索引>]: must be an object，不隨autoGenPk改變；del之此類元素為該筆ok為0；
+ * 9. 只存入自有可列舉之欄位，繼承而來之存取器不讀取；複本(含error與change事件之data)上，繼承之可列舉存取器與名為id、toJSON之存取器讀得undefined或其上層之資料屬性。
  *
  * 一致性備份(w-orm-lmdb專屬擴充，系列其他後端無對應函數): backup(fpTar, { compact })以LMDB環境複製產生某一提交點之完整快照，服務運行中(本程序或另一程序寫入)亦一致，詳見backup之說明與README。
  *
- * 診斷輸出(w-orm系列規則，遮罩與輸出出口為wsemi之getDiag、getDiagSecrets共用模組，選項語意以其說明為準): 本套件僅於change或error事件之訂閱函數拋錯時輸出診斷(該錯誤已被攔下，不影響操作結果)，輸出至console.log。
+ * 診斷輸出(w-orm系列規則，遮罩與輸出出口為wsemi之getDiag、getDiagSecrets共用模組，選項語意以其說明為準): 本套件僅於change或error事件之訂閱函數拋錯，或其回傳之Promise被拒絕時輸出診斷(該錯誤已被攔下，不影響操作結果)，輸出至console.log。
  * 預設只輸出固定標籤('change handler threw'、'error handler threw')與不含個資之摘要({ mode, errType, errCode })，不輸出資料值、id、使用者識別與錯誤原文；errCode僅取明列於wsemi代碼集合內者(系統與Node之機器代碼、MDB_xxx)。
  * opt.logDetail為true時輸出標籤加遮罩後之細節(console.log(標籤, 該訂閱函數所拋之值之遮罩拷貝)，含錯誤原文與堆疊，惟Error子類別只留類別名稱，Map、Set之內容照拷貝，二進位以長度標記，逾深度與節點上限者以標記字串代替)；
  * opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫console，detail為完整細節之遮罩拷貝(不改動原物件)。
@@ -175,7 +203,7 @@ let msSeg = 4
  * @param {String} [opt.url='_db'] 輸入資料庫用資料夾字串，預設'_db'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw，不改用預設
  * @param {String} [opt.db='worm'] 輸入使用資料庫名稱字串，預設'worm'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw
  * @param {String} [opt.cl='test'] 輸入使用資料表名稱字串，預設'test'；給了而不是有內容之字串，含孤立代理字元，或任一段以點結尾者，建構時throw
- * @param {Boolean} [opt.useCache=false] 輸入是否使用select快取，快取只反映本實例之寫入，不反映同一程序之其他實例或其他程序之寫入，故僅適用於同一資料表只由本實例存取之情形；delAll一律直讀資料庫而不經快取，預設false
+ * @param {Boolean} [opt.useCache=false] 輸入是否使用select快取，同一程序內對同一資料表之寫入(不論由哪個實例)皆使快取失效，其他程序之寫入則不會，故僅適用於同一資料表只由本程序寫入之情形；delAll一律直讀資料庫而不經快取，預設false
  * @param {Boolean} [opt.autoGenPk=true] 輸入insert與save於數據未帶主鍵(本套件為id欄位，僅undefined、null、空字串視為未帶)時是否自動產生主鍵值，預設true；給false代表主鍵改由呼叫端自備，套件不產生亦不檢查其唯一性，未帶主鍵者將reject；給了而非字串者不隨此選項改變，一律拒絕(見主鍵之未帶與給了)；id為繼承或自有不可列舉者視為未帶(見主鍵只認自有可列舉之資料屬性)。選項值不可讀(已撤銷之Proxy、拋錯之存取器等)者建構時throw(invalid opt.autoGenPk: must be a readable value)，非布林之可讀值依預設
  * @param {Boolean} [opt.logDetail=false] 輸入是否還原診斷輸出為含錯誤原文之完整細節(儲存位置仍遮罩)，僅true生效，預設false
  * @param {Function} [opt.funLog] 輸入診斷輸出用函數(label, safe, detail)，給予時診斷輸出只交給它而不寫console，safe為不含個資之摘要，detail為完整細節之遮罩拷貝，僅函數生效，預設無；其拋錯與回傳之reject皆被吞下，不影響操作
@@ -183,12 +211,21 @@ let msSeg = 4
  */
 function WOrmLmdb(opt = {}) {
 
-    //_cache, select之快取(全表數據); nDrop為重設次數, 供讀取整表期間得知是否曾重設
+    //_cache, select之快取{ n, rows }: rows為全表數據, n為讀取時之版次, 與現行版次不同者無效
     let _cache = null
-    let nDrop = 0
+
+    //ver, 本資料表之版次, 於開啟資料庫之後取得
+    let ver = null
+
+    //dropCache, 版次加一, 令同一行程內各實例對本資料表之快取皆失效
     let dropCache = () => {
         _cache = null
-        nDrop++
+        ver.n++
+    }
+
+    //getCache, 取仍有效之快取, 無者為null
+    let getCache = () => {
+        return useCache &amp;&amp; _cache?.n === ver.n ? _cache.rows : null
     }
 
     //getOptVal, 取opt之成員值(R-READABLE-01, 全族口徑A1與A2): 讀取拋錯一律為建構時同步throw之固定詞彙, 不轉出使用端物件(存取器、Proxy陷阱)拋出之文字:
@@ -261,14 +298,6 @@ function WOrmLmdb(opt = {}) {
         return err
     }
 
-    //inErrs, 入口階段之拒絕(呼叫端給的值不可讀)而於整批之主try內才檢出者(mkInErr建立): 其error事件之data為null, 不把不可讀之值交給訂閱函數(全族口徑A4)
-    let inErrs = new WeakSet()
-    let mkInErr = (msg) => {
-        let err = mkErr(msg)
-        inErrs.add(err)
-        return err
-    }
-
     //outErr, catch站點交出之錯誤值: 本套件自身之錯誤原樣, 其餘(lmdb、檔案系統與使用端回呼拋出者)經diag.err(含憑證才改為副本)
     let outErr = (err) => {
         return ownErrs.has(err) ? err : diag.err(err)
@@ -300,6 +329,9 @@ function WOrmLmdb(opt = {}) {
     catch (err) {
         throw diag.err(err)
     }
+
+    //ver, 資料表之資料夾於開啟後必已存在
+    ver = getVer(storage)
 
     //ee
     let ee = evem()
@@ -405,8 +437,9 @@ function WOrmLmdb(opt = {}) {
             if (!held) {
 
                 //排隊期間他次select已建立快取者直接使用
-                if (useCache &amp;&amp; isarr(_cache)) {
-                    return _cache
+                let rows = getCache()
+                if (rows !== null) {
+                    return rows
                 }
 
                 client.resetReadTxn()
@@ -496,8 +529,9 @@ function WOrmLmdb(opt = {}) {
         let pick = (vs) => match === null ? vs : vs.filter(match)
 
         //check
-        if (useCache &amp;&amp; isarr(_cache)) {
-            return pick(cloneData(_cache)) //與外部使用數據脫勾, 含位元組值
+        let rows = getCache()
+        if (rows !== null) {
+            return pick(cloneData(rows)) //與外部使用數據脫勾, 含位元組值
         }
 
         //pks, 快取須為全表數據, 故開啟useCache者不以主鍵取列
@@ -507,16 +541,16 @@ function WOrmLmdb(opt = {}) {
         }
 
         //ltdt, 快取須為全表數據, 故開啟useCache者讀取後才判定; 只於分段者等待, 其餘不增加微任務
-        let n = nDrop
+        let n = ver.n
         let ltdt = readTable(mode, useCache ? null : match)
         if (!isarr(ltdt)) {
             ltdt = await ltdt
         }
 
         if (useCache) {
-            //讀取期間本實例有寫入者, 所得可能為寫入前之資料, 不可成為快取
-            if (n === nDrop) {
-                _cache = ltdt
+            //讀取期間有寫入者(不論由哪個實例), 所得可能為寫入前之資料, 不可成為快取
+            if (n === ver.n) {
+                _cache = { n, rows: ltdt }
             }
             return pick(cloneData(ltdt)) //與外部使用數據脫勾, 含位元組值
         }
@@ -574,30 +608,26 @@ function WOrmLmdb(opt = {}) {
         client.resetReadTxn()
     }
 
-    //emitChange, 資料實際異動成功後發出, 事件僅為附加通知不承擔回傳義務
-    //一律包try/catch, 令訂閱函數自身拋錯不影響本次操作之結果
+    //emitChange, 操作整批成功後發出(含0筆異動), 事件僅為附加通知不承擔回傳義務
+    //經wsemi之evEmit派發(統一規格T10.1第3條, 帳本R-EVSEND-01): 每個訂閱函數皆會被呼叫, 其同步拋錯與回傳之Promise被拒絕者各輸出診斷一次, 不影響本次操作之結果
     //有訂閱者時傳入res之複本: res即回傳予呼叫端之物件, 訂閱者若改寫之將改變回傳結果(T10.1第4條)
     let emitChange = (mode, data, res) => {
-        try {
-            if (ee.listenerCount('change') > 0) {
-                ee.emit('change', mode, data, cloneDeep(res))
-            }
-        }
-        catch (err) {
-            diag('change handler threw', { mode, ...diag.brief(err) }, () => err, 'log')
+        if (ee.listenerCount('change') > 0) {
+            evEmit(ee, 'change', [mode, data, cloneDeep(res)], {
+                funError: (err) => {
+                    diag('change handler threw', { mode, ...diag.brief(err) }, () => err, 'log')
+                },
+            })
         }
     }
 
-    //emitError, 操作發生錯誤時發出, 錯誤訊息一律轉為字串
-    //此try/catch除攔訂閱函數之例外外另有必要: Node之EventEmitter於'error'無監聽者時會將錯誤直接拋出,
-    //若不攔則同一次操作會因呼叫端有無註冊監聽而走向不同結果
+    //emitError, 操作發生錯誤時發出, 錯誤訊息一律轉為字串; 派發方式同emitChange
     let emitError = (mode, data, err) => {
-        try {
-            ee.emit('error', mode, data, getErrMsg(err))
-        }
-        catch (errEmit) {
-            diag('error handler threw', { mode, ...diag.brief(errEmit) }, () => errEmit, 'log')
-        }
+        evEmit(ee, 'error', [mode, data, getErrMsg(err)], {
+            funError: (errEmit) => {
+                diag('error handler threw', { mode, ...diag.brief(errEmit) }, () => errEmit, 'log')
+            },
+        })
     }
 
     //getErrMsg, 取錯誤訊息字串, 供逐筆結果之err欄位與error事件使用; 永不拋錯(R-ERRMSG-01):
@@ -650,7 +680,7 @@ function WOrmLmdb(opt = {}) {
 
     //isUnreadableData, data(insert、insertBulk、save、del之資料容器)經判斷函數(iseobj、isearr)判為無效後之可讀性探針(R-READABLE-01), 回傳true為不可讀:
     //已撤銷之Proxy、ownKeys等陷阱拋錯者、Symbol.toStringTag拋錯者、陣列之長度或[0]讀取拋錯者; 探針只置於判斷為無效之後(有效輸入不多讀);
-    //chkReadable不呼叫存取器, isearr所讀之[0]為存取器而拋錯者於此自讀(僅陣列長度為1時)
+    //chkReadable不呼叫存取器, 而hasRows於長度為1時會呼叫唯一元素之存取器, 並讀自訂標籤之物件之鍵, 其拋錯者於此自讀(同hasRows之範圍)
     //整個探針包於try: 其後之讀取(標籤、長度、[0])拋錯者(如有狀態之存取器, 通過chkReadable之首次讀取後才拋錯)亦為不可讀, 不得讓拋出之文字逸出(全族口徑A2)
     let isUnreadableData = (data) => {
         try {
@@ -665,24 +695,11 @@ function WOrmLmdb(opt = {}) {
                 return true
             }
 
-            if (Array.isArray(data) &amp;&amp; data.length === 1) {
-                data[0] // eslint-disable-line no-unused-expressions
-            }
+            isRow(Array.isArray(data) &amp;&amp; data.length === 1 ? data[0] : data)
             return false
         }
         catch (err) {
             return true
-        }
-    }
-
-    //getIdIn, 讀取資料列(複製後之複本)之id: cloneDeep只複製自有鍵, 類別實例之原型上之存取器(getter)留在複本上而於此才被讀取,
-    //其拋錯者為呼叫端給的值不可讀, 轉固定詞彙invalid data: must be a readable value(全族口徑A2與A3, 不轉出存取器拋出之文字), 屬入口階段之拒絕(mkInErr: error事件之data為null)
-    let getIdIn = (v) => {
-        try {
-            return get(v, 'id')
-        }
-        catch (err) {
-            throw mkInErr(getUnreadableMsg('data'))
         }
     }
 
@@ -691,13 +708,13 @@ function WOrmLmdb(opt = {}) {
         return rejectIn(mode, mkErr(getUnreadableMsg('data')))
     }
 
-    //cloneIn, 資料複製階段(insert、insertBulk、save、del於data通過判斷函數後之逐列各自cloneDeep, 見cloneRows, R-ROWUNIT-01; R-READABLE-01, 全族口徑A3): 回傳{ ok: true, data: 複本 }, 或{ ok: false, res: reject之Promise };
+    //cloneIn, 資料複製階段(insert、insertBulk、save、del於data通過判斷函數後之逐列各自複製, 見copyRows, R-ROWUNIT-01、R-OWNDATA-01; R-READABLE-01, 全族口徑A3): 回傳{ ok: true, data: 各列之複本之陣列 }, 或{ ok: false, res: reject之Promise };
     //複製處(cloneDeep)拋錯者(巢狀不可讀值: 資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器、陷阱拋錯之Proxy; 可讀而無法複製者; 過深之巢狀之引擎堆疊溢位)
     //一律走與頂層不可讀相同之入口階段失敗通道(procUnreadableData: error事件恰一次且data為null後reject, 不寫入、不重設快取), 固定詞彙invalid data: must be a readable value,
     //複製處之catch不分辨原因、不轉出拋出者之文字
     let cloneIn = (mode, data) => {
         try {
-            return { ok: true, data: cloneRows(data) }
+            return { ok: true, data: copyRows(data) }
         }
         catch (err) {
             return { ok: false, res: procUnreadableData(mode) }
@@ -715,50 +732,37 @@ function WOrmLmdb(opt = {}) {
     //繼承(原型鏈上, 如Object.create({ id })或類別原型上之getter/資料屬性)者視為未帶: cloneDeep保留原型, 故get(v, 'id')會讀得原型上之值而判為已帶,
     //但lmdb之值編碼只存自有屬性, 結果為寫入無id欄之列(主鍵遺失), 或與資料庫內同值之既有列衝突/覆寫/刪除;
     //自有不可列舉者於複製時已不被複製(cloneDeep只取自有可列舉鍵), 故於複本上不會出現, 此處以propertyIsEnumerable兼判之;
-    //只在需要分辨時才呼叫(先以既有路徑getIdIn取值, 值為未帶者免查), 且propertyIsEnumerable不呼叫getter、不讀值, 不致多讀有效輸入
+    //只在需要分辨時才呼叫(先以既有路徑get(v, 'id')取值, 值為未帶者免查), 且propertyIsEnumerable不呼叫getter、不讀值, 不致多讀有效輸入
     let isOwnPk = (v) => {
         return Object.prototype.propertyIsEnumerable.call(v, 'id')
     }
 
-    //setPk, 於列(已cloneDeep之複本, procPk已確認為物件)補上主鍵值: 非自有可列舉者(缺此屬性、繼承者)以defineProperty定義自有可列舉之資料屬性, 遮蔽原型上之值,
-    //不得以賦值(v.id = id): 原型上之id為唯讀(frozen)或僅有getter者, 嚴格模式下賦值會拋TypeError, 賦值亦會觸發原型上之setter而不產生自有屬性;
-    //自有可列舉者(含值為undefined、null、空字串)維持賦值
+    //setPk, 於列(複本)補上主鍵值: 以defineProperty定義自有可列舉之資料屬性, 遮蔽原型上之值;
+    //不得以賦值(v.id = id): 原型上之id為唯讀(frozen)者, 嚴格模式下賦值會拋TypeError, 賦值亦會觸發原型上之setter而不產生自有屬性
     let setPk = (v, id) => {
-        if (isOwnPk(v)) {
-            v.id = id
-            return
-        }
         Object.defineProperty(v, 'id', { value: id, writable: true, enumerable: true, configurable: true })
     }
 
+    //assertRows, 整批之各元素須為物件, 供insert、insertBulk與save共用, 不合者拋出為整批性錯誤(帳本R-ROWSHAPE-01):
+    //陣列、Date、Map、Set等經編碼後不保留id欄位, 寫入後無從以主鍵管理
+    let assertRows = (data) => {
+        let msg = chkRows(data)
+        if (msg !== null) {
+            throw mkErr(msg)
+        }
+    }
+
     //procPk, 依autoGenPk處理各數據之主鍵, 供insert、insertBulk與save共用
-    //各筆須為物件: 陣列、Date、Map、Set等經編碼後不保留id欄位, 寫入後無從以主鍵管理, 屬呼叫端未履行契約之整批性錯誤;
     //未帶主鍵者: id為未帶之值(isNoPk: undefined、null、空字串、無此鍵), 或id非自有可列舉之屬性(繼承, 帳本R-PKOWN-01, 不論繼承值為何);
     //autoGenPk為true時未帶主鍵者補值, 給了者(自有可列舉)原樣; 為false時不補值, 未帶主鍵者屬呼叫端未履行契約, 拋出為整批性錯誤,
     //且檢查於任何寫入之前完成, 故不會有部份筆數已寫入而整批失敗之情形; 給了而非字串者不隨autoGenPk改變, 皆留給getWellFormedMsg(chkPk)拒絕
-    //先以既有路徑取值(getIdIn), 值為未帶者短路而不查描述子(isNoPk為真即不呼叫isOwnPk; 補值時setPk另查一次以選定寫入方式), 故有效輸入之讀取次序與次數同修前
     let procPk = (data, fnName) => {
         each(data, function(v, k) {
-            if (!isobj(v)) {
-                //v為呼叫端給的值: isobj回false後以chkReadable分辨「不可讀」與「非物件」(R-READABLE-01);
-                //v為資料複製後之複本之元素, 僅「複製後型別標籤才變為不可讀」者(如原型上之一次性Symbol.toStringTag存取器)可達; 與頂層不可讀同一固定詞彙與通道(invalid data, error事件之data為null, 全族口徑A3與A4)
-                if (chkReadable(v) !== '') {
-                    throw mkInErr(getUnreadableMsg('data'))
+            if (isNoPk(get(v, 'id')) || !isOwnPk(v)) {
+                if (!autoGenPk) {
+                    throw mkErr(`can not ${fnName} by data[${k}] without valid id when autoGenPk is false`)
                 }
-                throw mkErr(`can not ${fnName} by data[${k}] which is not an object`)
-            }
-        })
-        if (autoGenPk) {
-            return map(data, function(v) {
-                if (isNoPk(getIdIn(v)) || !isOwnPk(v)) {
-                    setPk(v, genIDSeq())
-                }
-                return v
-            })
-        }
-        each(data, function(v, k) {
-            if (isNoPk(getIdIn(v)) || !isOwnPk(v)) {
-                throw mkErr(`can not ${fnName} by data[${k}] without valid id when autoGenPk is false`)
+                setPk(v, genIDSeq())
             }
         })
         return data
@@ -795,11 +799,11 @@ function WOrmLmdb(opt = {}) {
     //與wsemi之cvOrmFind及案例表同詞彙:
     //  invalid id: &lt;原因> at [data[&lt;k>].id]
     //  invalid data: &lt;原因> at [data[&lt;k>].&lt;路徑>]
-    //1.作用於procPk之後(已cloneDeep並補主鍵)之複本, 且其後之判定、寫入皆只用該複本, 檢查之值即使用之值; 自有存取器於cloneDeep時已轉為資料屬性
+    //1.作用於procPk之後(已複製並補主鍵)之複本, 且其後之判定、寫入皆只用該複本, 檢查之值即使用之值; 自有存取器於複製時已轉為資料屬性, 原型上之存取器已由copyRows遮蔽
     //2.同一筆主鍵先於資料; 資料(chkOrmData)檢鍵名與字串值(含巢狀物件、陣列、Map、Set、Error與RegExp之文字)之孤立代理字元, 值與鍵名之NUL不拒
     //3.不隨autoGenPk改變: 如實存放性檢核, 非格式偏好(同keyFits)
     let getWellFormedMsg = (v, k) => {
-        let r = chkPkNew(getIdIn(v))
+        let r = chkPkNew(get(v, 'id'))
         if (r !== null) {
             return `invalid id: ${r} at [data[${k}].id]`
         }
@@ -960,7 +964,7 @@ function WOrmLmdb(opt = {}) {
      *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入查詢條件物件(系列白名單，規則同delAll之第1-3點); 未給、undefined或{}回傳全部數據; 非條件物件或白名單外運算子整批reject
-     * @returns {Promise} 回傳Promise，resolve回傳數據，reject回傳錯誤訊息
+     * @returns {Promise} 回傳Promise，resolve回傳數據，reject回傳Error物件
      */
     async function select(find = {}) {
 
@@ -1019,7 +1023,7 @@ function WOrmLmdb(opt = {}) {
      *
      * @memberOf WOrmLmdb
      * @param {String} pk 輸入主鍵值字串，本套件之主鍵欄位為id；給了而非字串(數字、String包裝物件等)或不合格(空字串、含NUL或孤立代理字元)者視為無效主鍵而回傳null，讀取即拋錯之值(如已撤銷之Proxy、Symbol.toStringTag拋錯者)則reject(invalid pk: must be a readable value，error事件恰一次)
-     * @returns {Promise} 回傳Promise，resolve回傳數據物件，若無此主鍵則回傳null(主鍵經LMDB鍵編碼後超過1978位元組者必不存在，亦回傳null；主鍵含NUL或孤立代理字元者亦回傳null，不reject)，reject回傳錯誤訊息
+     * @returns {Promise} 回傳Promise，resolve回傳數據物件，若無此主鍵則回傳null(主鍵經LMDB鍵編碼後超過1978位元組者必不存在，亦回傳null；主鍵含NUL或孤立代理字元者亦回傳null，不reject)，reject回傳Error物件
      */
     async function selectByPk(pk) {
 
@@ -1084,7 +1088,7 @@ function WOrmLmdb(opt = {}) {
      * @param {Object|Array} data 輸入數據物件或陣列；id給了而非字串者整批reject(invalid id: not a string at [data[k].id])而不替換為新主鍵，id為繼承(原型鏈上)或自有不可列舉者視為未帶(autoGenPk為true補新主鍵、為false整批reject，不以繼承值為主鍵)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
      * @param {Object} [option={}] 輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員為拋錯之存取器者同樣轉固定詞彙(invalid option.&lt;鍵>: must be a readable value，不轉出存取器拋出之文字)
      * @param {Boolean} [option.returnList=false] 輸入是否改回傳逐筆結果布林值，預設false；非布林值忽略並用預設，讀取即拋錯者(含存取器拋錯)整批reject(invalid option.returnList: must be a readable value)。給true時回傳與輸入等長保序之陣列，各筆為{n,nInserted,ok}，nInserted為1即該筆為新增；聚合計數只回答有幾筆是新的，逐筆結果方能回答是哪幾筆，供下游僅對新資料執行昂貴動作。回傳形式由呼叫點靜態決定，共用之結果處理程式碼不可跨不同取值之呼叫點混用
-     * @returns {Promise} 回傳Promise，resolve依returnList回傳插入結果：預設回傳聚合物件{n,nInserted,ok}，n為輸入筆數、nInserted為實際插入筆數；returnList為true時回傳逐筆陣列，各筆n恆為1(主鍵命中或經插入)、ok恆為1(insert之錯誤皆屬整批性而reject，不進逐筆)；reject回傳錯誤訊息。整批性錯誤(實例已關閉、autoGenPk為false而未帶主鍵、id給了而非字串[invalid id: not a string at [data[k].id]]、輸入不可讀[invalid data、invalid option或invalid option.returnList: must be a readable value]、數據元素非物件、主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、主鍵經LMDB鍵編碼後超過1978位元組、數據無法序列化)皆於任何寫入之前檢出而reject，不寫入任何一筆
+     * @returns {Promise} 回傳Promise，resolve依returnList回傳插入結果：預設回傳聚合物件{n,nInserted,ok}，n為輸入筆數、nInserted為實際插入筆數；returnList為true時回傳逐筆陣列，各筆n恆為1(主鍵命中或經插入)、ok恆為1(insert之錯誤皆屬整批性而reject，不進逐筆)；reject回傳Error物件。整批性錯誤(實例已關閉、autoGenPk為false而未帶主鍵、id給了而非字串[invalid id: not a string at [data[k].id]]、輸入不可讀[invalid data、invalid option或invalid option.returnList: must be a readable value]、數據元素不是物件[invalid data[k]: must be an object]、主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、主鍵經LMDB鍵編碼後超過1978位元組、數據無法序列化)皆於任何寫入之前檢出而reject，不寫入任何一筆
      */
     async function insert(data, option = {}) {
 
@@ -1131,10 +1135,8 @@ function WOrmLmdb(opt = {}) {
         let res = null
         try {
 
-            //check
-            if (!isarr(data)) {
-                data = [data]
-            }
+            //check, 各元素須為物件, 先於主鍵之判定(帳本R-ROWSHAPE-01)
+            assertRows(data)
 
             //check id
             data = procPk(data, 'insert')
@@ -1195,11 +1197,6 @@ function WOrmLmdb(opt = {}) {
         catch (err) {
             isErr = true
             res = outErr(err)
-
-            //入口階段之拒絕(元素不可讀, mkInErr): error事件之data為null
-            if (inErrs.has(err)) {
-                data = null
-            }
         }
 
         //update, 不能保證插入多少, 一律重設快取
@@ -1231,7 +1228,7 @@ function WOrmLmdb(opt = {}) {
      *
      * @memberOf WOrmLmdb
      * @param {Object|Array} data 輸入數據物件或陣列；id給了而非字串者整批reject(invalid id: not a string at [data[k].id])而不替換為新主鍵，id為繼承(原型鏈上)或自有不可列舉者視為未帶(autoGenPk為true補新主鍵、為false整批reject，不以繼承值為主鍵)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
-     * @returns {Promise} 回傳Promise，resolve回傳插入結果物件{n,nInserted,ok}，n為輸入筆數、nInserted成功時恆等於n，任一筆主鍵已存在則reject回傳錯誤訊息；主鍵含NUL或孤立代理字元、資料之鍵名或字串值含孤立代理字元者同insert整批reject
+     * @returns {Promise} 回傳Promise，resolve回傳插入結果物件{n,nInserted,ok}，n為輸入筆數、nInserted成功時恆等於n，任一筆主鍵已存在則reject回傳Error物件；主鍵含NUL或孤立代理字元、資料之鍵名或字串值含孤立代理字元者同insert整批reject
      */
     async function insertBulk(data) {
 
@@ -1269,10 +1266,8 @@ function WOrmLmdb(opt = {}) {
 
         try {
 
-            //check
-            if (!isarr(data)) {
-                data = [data]
-            }
+            //check, 同insert
+            assertRows(data)
 
             //check id
             data = procPk(data, 'insertBulk')
@@ -1317,11 +1312,6 @@ function WOrmLmdb(opt = {}) {
             isErr = true
             res = outErr(err)
 
-            //入口階段之拒絕(元素不可讀, mkInErr): error事件之data為null
-            if (inErrs.has(err)) {
-                data = null
-            }
-
             //入口通過後才close者, childTransaction之回調延後執行而遇關閉, lmdb回報Database is closed,
             //統一為已關閉之訊息(T4: 訊息明示closed); 主鍵衝突者交易已實際執行, 保留其衝突訊息
             if (isClosed() &amp;&amp; !isestr(pkConflict)) {
@@ -1364,7 +1354,7 @@ function WOrmLmdb(opt = {}) {
      * @param {Object} [option={}] 輸入設定物件，預設為{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員(autoInsert、merge)為拋錯之存取器，或其值本身不可讀者，同樣整批reject(invalid option.&lt;鍵>: must be a readable value，不轉出存取器拋出之文字；error事件恰一次且data為null，不寫入)
      * @param {boolean} [option.autoInsert=true] 輸入是否於儲存時發現原本無數據，則自動改以插入處理，預設為true；僅嚴格給false才不插入，其餘值(含null、0、''、NaN)一律視同true。merge為false時同樣適用，已有數據者不受影響
      * @param {boolean} [option.merge=true] 輸入已有數據時是否保留輸入未給之欄位，預設為true(有給之欄位整個取代，未給者保留)；僅嚴格給false才改為整筆覆寫(存入者恰為該筆輸入之內容)，其餘值(含null、0、'false')一律視同true。覆寫時[內容相同不寫入]之基準為輸入與既有數據相同
-     * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列，各筆為{n,nInserted,nModified,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗者(如主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、須插入而主鍵超過上述上限、數據無法序列化)ok為0並附err，reject回傳錯誤訊息；數據元素非物件、含Blob等整批性錯誤於任何寫入之前reject；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已處理之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
+     * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之儲存結果陣列，各筆為{n,nInserted,nModified,ok}，n為命中或新增之筆數(未命中且不插入者為0；主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗者(如主鍵含NUL或孤立代理字元[invalid id: 原因 at [data[k].id]]、資料之鍵名或字串值含孤立代理字元[invalid data: 原因 at [data[k].路徑]]、須插入而主鍵超過上述上限、數據無法序列化)n為1、ok為0並附err，reject回傳Error物件；數據元素不是物件(invalid data[k]: must be an object)、含Blob等整批性錯誤於任何寫入之前reject；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已處理之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
      */
     async function save(data, option = {}) {
 
@@ -1415,10 +1405,8 @@ function WOrmLmdb(opt = {}) {
 
         try {
 
-            //check
-            if (!isarr(data)) {
-                data = [data]
-            }
+            //check, 同insert
+            assertRows(data)
 
             //check id
             data = procPk(data, 'save')
@@ -1509,16 +1497,6 @@ function WOrmLmdb(opt = {}) {
                         //check
                         if (existed) {
                             //已存在v.id
-
-                            //未覆寫者再檢核一次, 令檢查之值即寫入之值; 不合格者交易中止, 該筆ok為0:
-                            //入口之檢核會讀到原型上之存取器, 其被讀取時可改寫自有欄位, 故入口所檢核者與此處寫入者未必相同;
-                            //只檢核來自輸入者(vIn), 不檢核現值vv之既有內容
-                            if (!isOverwrite) {
-                                let eIn = chkOrmData(vIn, { root: `data[${k}]` })
-                                if (eIn !== null) {
-                                    throw mkErr(`invalid data: ${eIn.reason} at [${eIn.path}]`)
-                                }
-                            }
 
                             //vm, 寫入後之列, 由同一寫交易內之put直接取代, 不經刪除, 故無[刪後插前]之空窗, put失敗(如數據無法序列化)時交易中止而原記錄仍在
                             let vm = getNew(vv)
@@ -1631,11 +1609,6 @@ function WOrmLmdb(opt = {}) {
         catch (err) {
             isErr = true
             res = outErr(err)
-
-            //入口階段之拒絕(元素不可讀, mkInErr): error事件之data為null
-            if (inErrs.has(err)) {
-                data = null
-            }
         }
 
         //update, 不能保證變更多少, 一律重設快取
@@ -1669,7 +1642,7 @@ function WOrmLmdb(opt = {}) {
      *
      * @memberOf WOrmLmdb
      * @param {Object|Array} data 輸入數據物件或陣列；id非字串(含未給)者該筆ok為0並附err，id為繼承(原型鏈上)或自有不可列舉者視為未給(同樣ok為0並附invalid id: not a string，不刪除庫內與繼承值同值之列)，讀取即拋錯者(含巢狀之成員)整批reject(invalid data: must be a readable value)
-     * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之刪除結果陣列，各筆為{n,nDeleted,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，單筆失敗或未給有效id者(id未給、非字串、空字串、含NUL或孤立代理字元，err為invalid id: 原因 at [data[k].id]，不回顯值)ok為0並附err，reject回傳錯誤訊息；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已刪除之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
+     * @returns {Promise} 回傳Promise，resolve回傳與輸入等長之刪除結果陣列，各筆為{n,nDeleted,ok}，n為主鍵命中筆數(主鍵經LMDB鍵編碼後超過1978位元組者視為未命中)，未給有效id者(id未給、非字串、空字串、含NUL或孤立代理字元，err為invalid id: 原因 at [data[k].id]，不回顯值)n為0、ok為0並附err，處理時拋錯者n為1、ok為0並附err，reject回傳Error物件；處理中途發生整批性錯誤(如操作進行中被close)時整批reject，先前已刪除之筆不回滾且其逐筆事件不發出，呼叫端須重新讀取確認
      */
     async function del(data) {
 
@@ -1703,16 +1676,6 @@ function WOrmLmdb(opt = {}) {
 
         try {
 
-            //check
-            if (!isarr(data)) {
-                data = [data]
-            }
-
-            //各筆id之讀取先於任何刪除: 類別實例之原型上之存取器拋錯者屬呼叫端給的值不可讀, 整批性之入口階段拒絕(invalid data, 全族口徑A2與A3), 不降為逐筆之原錯誤文字
-            each(data, function(v) {
-                getIdIn(v)
-            })
-
             //pmSeries, 回呼之第二參數為批次索引
             res = await pmSeries(data, async(v, k) => {
 
@@ -1722,7 +1685,7 @@ function WOrmLmdb(opt = {}) {
                 try {
 
                     //id
-                    let id = get(v, 'id')
+                    let id = isRow(v) ? get(v, 'id') : undefined //不是物件之元素為未給(帳本R-ROWSHAPE-01)
 
                     //check, 主鍵之檢核(chkPk): 非字串、空字串、含NUL、含孤立代理字元者皆無效
                     let msgPk = chkPk(id)
@@ -1811,11 +1774,6 @@ function WOrmLmdb(opt = {}) {
         catch (err) {
             isErr = true
             res = outErr(err)
-
-            //入口階段之拒絕(id存取器不可讀, mkInErr): error事件之data為null
-            if (inErrs.has(err)) {
-                data = null
-            }
         }
 
         //update, 不能保證刪除多少, 一律重設快取
@@ -1856,7 +1814,7 @@ function WOrmLmdb(opt = {}) {
      *    欄位層$and/$or、子查詢、函數值、Symbol鍵、undefined值、空的$nin/$and/$or等一律整批reject，
      *    訊息為invalid find: 原因 at [路徑]，且不刪除任何數據。
      * 4. 與select共用同一檢核與同一條件，select(find)命中之數據即本函數刪除之數據；
-     *    建議先以select(find)確認命中範圍再刪除(useCache開啟且他方已寫入時，select可能回傳快取，而本函數一律直讀資料庫)。
+     *    建議先以select(find)確認命中範圍再刪除(useCache開啟而其他程序已寫入時，select可能回傳快取，而本函數一律直讀資料庫)。
      * 5. 條件值若來自可能為undefined、null或空陣列之變數，呼叫端須先自行判斷；undefined值會reject而非被忽略，
      *    空的$nin會reject，$in:[]則為恆假(刪除0筆)。
      * 6. 語意差異(依後端，見README): MongoDB式: $ne(比較值非null時)與$nin會命中欄位為null或缺欄之數據，$ne:null則排除之；
@@ -1872,7 +1830,7 @@ function WOrmLmdb(opt = {}) {
      *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入刪除條件物件，不給予find則代表刪除全部數據
-     * @returns {Promise} 回傳Promise，resolve回傳刪除結果物件{n,nDeleted,ok}，reject回傳錯誤訊息
+     * @returns {Promise} 回傳Promise，resolve回傳刪除結果物件{n,nDeleted,ok}，reject回傳Error物件
      */
     async function delAll(find = {}) {
 
@@ -2020,7 +1978,7 @@ function WOrmLmdb(opt = {}) {
      * @param {String} fpTar 輸入備份目標資料夾路徑字串
      * @param {Object} [option={}] 輸入設定物件，預設{}；讀取即拋錯者(如已撤銷之Proxy)整批reject(invalid option: must be a readable value)，其成員為拋錯之存取器者同樣轉固定詞彙(不轉出存取器拋出之文字)
      * @param {Boolean} [option.compact=true] 輸入是否於備份時壓實(較慢但檔案較小)，預設true；僅布林值生效，其餘可讀值視同預設，讀取即拋錯者(含存取器拋錯)整批reject(invalid option.compact: must be a readable value)
-     * @returns {Promise} 回傳Promise，resolve回傳{ok,fpData,size,compact}，fpData為產出之data.mdb絕對路徑，size為其位元組數；reject回傳錯誤訊息
+     * @returns {Promise} 回傳Promise，resolve回傳{ok,fpData,size,compact}，fpData為產出之data.mdb絕對路徑，size為其位元組數；reject回傳Error物件
      */
     async function backup(fpTar, option = {}) {
 
@@ -2200,7 +2158,7 @@ export default WOrmLmdb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 11:26:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 03:02:01 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
