@@ -106,6 +106,30 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
 
+### Breaking changes (破壞性變更: `select` reads a large table in steps)
+
+Applies to the release after 1.0.128. There is no transition period and no option for the old behavior. The rows of a result, their order, the error messages, and the kind and number of events are the same as before.
+
+- **Other code can run while `select` reads a large table**
+    - Before: `select` read the whole table before it returned its Promise. Nothing else in the process ran meanwhile, and calls finished in the order in which they were made.
+    - Now: a table of 200 rows or more, or one that takes 4 milliseconds or longer to read, is read in steps, see "Reading the whole table in steps". A shorter call made later, for example `selectByPk`, can finish first. When more than four such reads are requested at once, a call that has to wait can include writes made after it.
+    - Affected: code that starts several calls without `await` and relies on the order in which they finish.
+    - What to do: `await` a call before starting one that depends on it.
+- **`close()` waits for a `select` that is still reading**
+    - Before: there was nothing to wait for, because the rows had already been read.
+    - Now: `close()` finishes after the rows have been read, and the `select` returns them.
+    - What to do: nothing.
+- **A typed array or `DataView` in the rows given to a `change` listener holds only its own bytes**
+    - Before: one that pointed to a part of a buffer kept the whole buffer, its `byteOffset`, and any property that had been set on it.
+    - Now: the copy holds only that part, its `byteOffset` is 0, and such properties are left out. What is stored has not changed.
+    - Affected: listeners that read `.buffer` or `.byteOffset` of such a value.
+    - What to do: read the value through the typed array itself.
+- **A `Buffer` whose memory has been transferred away rejects the whole call**
+    - Before: it was stored as an empty value without a word. A typed array, a `DataView` and an `ArrayBuffer` in that state were already refused.
+    - Now: `insert`, `insertBulk`, `save` and `del` reject with `invalid data: must be a readable value`, one `error` event is emitted, and nothing is written.
+    - Affected: code that passes a `Buffer` after its memory was handed over, for example with `postMessage(value, [value.buffer])` or `structuredClone(value, { transfer: [value.buffer] })`.
+    - What to do: store the row before you transfer the memory, or transfer a copy.
+
 ### Breaking changes (破壞性變更: invalid `opt`, `url`, `db` and `cl`)
 
 Applies to the release after 1.0.127. There is no transition period and no option for the old behavior.
@@ -382,7 +406,7 @@ await wo.select({ $and: [{ status: 'new' }, { id: { $in: ['a', 'b'] } }] })
 
 The whole condition is then checked on those rows. The rows and their order are the same as when the whole table is read: the order is that of the table (by the bytes of the encoded key), not that of the `$in` list, and an `id` given twice returns one row.
 
-Every other condition reads and decodes the whole table and blocks the main thread meanwhile. That includes a condition without `id`, one with `id` only inside `$or`, `$ne`, `$nin`, `$gt` and the like on `id`, `null` or a value that is not a string for `id` (also inside `$in`), and an `id` that contains U+FFFD (so that the old rows described under "Strings must be well-formed" can still be found by the `id` they read back as). With `useCache: true`, `select` works on the whole table and its cache whatever the condition is, while `delAll` never uses the cache.
+Every other condition reads and decodes the whole table: `select` in steps (see the next section), `delAll` in one go, which blocks the main thread meanwhile. That includes a condition without `id`, one with `id` only inside `$or`, `$ne`, `$nin`, `$gt` and the like on `id`, `null` or a value that is not a string for `id` (also inside `$in`), and an `id` that contains U+FFFD (so that the old rows described under "Strings must be well-formed" can still be found by the `id` they read back as). With `useCache: true`, `select` works on the whole table and its cache whatever the condition is, while `delAll` never uses the cache.
 
 Median time of one call in milliseconds, before and after this change (Windows 11, Node.js 26.15, `lmdb-js` 3.5.12). Reading the whole table is still what a condition without `id` costs:
 
@@ -401,6 +425,31 @@ Limitations:
 
 - A row is found by its key, not by its `id` field. The two are the same for every row that this package stores. They can differ in a row that another program wrote straight into LMDB under another key, and in a row that version 1.0.126 or older stored from an object whose `toJSON` returns another `id`. Such a row is not found by the `id` it holds (`select` with `useCache: true` works on the whole table and still finds it, `delAll` does not). Use a condition on another field.
 - A row that cannot be decoded makes the call reject only when the condition names it. A condition that reads the whole table rejects whenever any row cannot be decoded.
+
+### Reading the whole table in steps (讀取整表時分段,期間不佔住主執行緒)
+
+A `select` that has to read the whole table reads 200 rows, or as many as it can in 4 milliseconds, and then lets timers, network requests and other calls run before it goes on. A table of fewer than 200 rows that is read within those 4 milliseconds is returned at once, as before. There is nothing to configure.
+
+- **One point in time**: the result is the table as it was when `select` was called. Rows that anyone adds, changes or deletes while it is being read do not affect it. This also holds for writes from other processes.
+- **At most four at once**: one process reads at most four tables in steps at the same time, all instances together. Further calls wait for their turn, in the order in which they were made. A call that had to wait returns the table as it is when its turn comes, so it may include writes made after the call. Every write that was committed before the call is always included.
+- **`close()`** waits for reads that are running or waiting, and these return their rows as usual. From the moment `close()` is called, new calls reject.
+- **`useCache: true`**: the table is read in steps too, but the copy that is handed out is made in one go. A table that was changed through this instance while it was being read does not become the cache.
+- **`delAll`** still reads the whole table in one go when its condition does not name the `id`. Reading in steps would leave more time between reading and deleting.
+
+Median of 41 calls in milliseconds, before and after this change, for a condition that matches 2% of the rows (Windows 11, Node.js 26.15, `lmdb-js` 3.5.12). "Longest block" is the longest time during which nothing else could run:
+
+| Rows × size of a row | One call before | One call now | Longest block before | Longest block now |
+|---|---|---|---|---|
+| 100 × 200 bytes | 0.21 | 0.23 | 0.2 | 0.2 |
+| 100 × 2 KB | 0.23 | 0.23 | 0.2 | 0.2 |
+| 1,000 × 200 bytes | 0.99 | 1.17 | 1.1 | 0.3 |
+| 1,000 × 2 KB | 1.43 | 1.63 | 1.5 | 0.4 |
+| 5,000 × 200 bytes | 4.1 | 5.0 | 4.2 | 0.4 |
+| 5,000 × 2 KB | 7.5 | 7.9 | 7.7 | 0.5 |
+| 20,000 × 200 bytes | 17.2 | 20.1 | 17.3 | 0.5 |
+| 20,000 × 2 KB | 34.4 | 34.3 | 34.6 | 1.7 |
+
+The rows that match are kept in memory until the call returns, and so is the whole table with `useCache: true`. A condition that names the `id` (see the section above) is still much faster.
 
 ### Breaking changes (破壞性變更: condition whitelist)
 
@@ -490,7 +539,7 @@ An entry of a `Map` whose value is `undefined` is not stored either, and an `und
 | `ArrayBuffer`, `SharedArrayBuffer` | `Buffer` | yes | `0` |
 | `Blob`, `File` | not stored: the whole call rejects | | |
 
-A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
+A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). A value whose memory has been transferred away (detached) rejects the whole call. To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
 
 ```alias
 let row = await wo.selectByPk('id1')
@@ -533,7 +582,7 @@ A name that ends with a dot is refused on every platform: Windows drops the dot,
 
 ### When the input is copied (輸入之複製時點)
 
-The data and options of `insert`, `insertBulk`, `save` and `del`, and the condition of `select` and `delAll`, are read and copied during the call, before the promise is returned. Once the call has returned you can change or reuse the objects you passed, a `Buffer` included. Each call that has not finished holds its own copy: 100 calls of `save` with a 1 MB `Buffer` each, made without waiting, take about 100 MB. `await` each call when you write a lot.
+The data and options of `insert`, `insertBulk`, `save` and `del`, and the condition of `select` and `delAll`, are read and copied during the call, before the promise is returned. Once the call has returned you can change or reuse the objects you passed, a `Buffer` included. The one exception is an object that is a key of a `Map`, for example a `Buffer`: it is not copied, so do not change it before the promise is settled. Each call that has not finished holds its own copy: 100 calls of `save` with a 1 MB `Buffer` each, made without waiting, take about 100 MB. `await` each call when you write a lot.
 
 ### Input that throws when it is read (讀取即拋錯之輸入)
 

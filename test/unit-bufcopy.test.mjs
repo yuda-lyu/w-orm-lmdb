@@ -2,6 +2,9 @@ import assert from 'assert/strict'
 import fs from 'fs'
 import path from 'path'
 import { spawnSync } from 'child_process'
+import cloneDataWs from 'wsemi/src/cloneData.mjs'
+import cloneRows, { cloneData } from '../src/cloneRows.mjs'
+import WOrm from '../src/WOrmLmdb.mjs'
 
 
 //位元組值與呼叫端、快取不共用記憶體(帳本R-VIEWBYTES-01規則3), 於打包後之dist亦然:
@@ -14,7 +17,11 @@ describe('bufcopy', function() {
         fs.rmSync(root, { recursive: true, force: true })
     })
 
-    after(function() {
+    //opened, 本行程內開啟之實例; 斷言失敗而未走到close()者於after關閉, 否則刪不掉資料夾而掩蓋原錯誤
+    let opened = []
+
+    after(async function() {
+        await Promise.all(opened.map((wo) => wo.close()))
         fs.rmSync(root, { recursive: true, force: true })
     })
 
@@ -76,5 +83,57 @@ describe('bufcopy', function() {
             assert.deepEqual(r, [packed, Array(3).fill('01010101,02020202')])
         })
     }
+
+    it('bytes are copied by wsemi cloneData; a view on a part of a buffer keeps only that part', function() {
+        assert.equal(cloneData, cloneDataWs)
+        let ab = new Uint8Array(24).map((v, i) => i).buffer
+        for (let v of [new Uint8Array(ab, 8, 8), new Float64Array(ab, 8, 1), new DataView(ab, 8, 8), Buffer.from(ab, 8, 8)]) {
+            v.tag = 1
+            for (let r of [cloneRows([{ f: v }])[0].f, cloneRows({ f: v }).f, cloneRows([{ a: [v] }])[0].a[0]]) {
+                assert.equal(Object.getPrototypeOf(r), Object.getPrototypeOf(v))
+                assert.notEqual(r.buffer, ab)
+                assert.equal(Buffer.from(r.buffer, r.byteOffset, r.byteLength).toString('hex'), '08090a0b0c0d0e0f')
+                assert.deepEqual([r.byteOffset, r.buffer.byteLength, r.tag], [0, 8, undefined]) //只留所指之一段, 附加之屬性不留(README〈Breaking changes〉)
+            }
+        }
+    })
+
+    //已分離: 內容已轉移至他處之緩衝區, 讀不到原內容; 不可存成空值
+    let detached = (C) => {
+        let ab = new ArrayBuffer(8)
+        let v = C === ArrayBuffer ? ab : (C === Buffer ? Buffer.from(ab) : new C(ab))
+        structuredClone(ab, { transfer: [ab] })
+        return v
+    }
+
+    it('a detached buffer rejects the whole call and nothing is written, at any depth', async function() {
+        let wo = WOrm({ url: root, db: 'worm', cl: 'detached' })
+        opened.push(wo)
+        let evs = []
+        wo.on('error', (...as) => evs.push(as))
+        await wo.insert({ id: 'old', v: 1 })
+        let msg = 'invalid data: must be a readable value'
+        for (let C of [Buffer, Uint8Array, Float64Array, DataView, ArrayBuffer]) {
+            for (let mkRow of [() => ({ id: 'old', f: detached(C) }), () => ({ id: 'old', a: [new Map([['k', detached(C)]])] })]) {
+                assert.throws(() => cloneRows([mkRow()]))
+                assert.throws(() => cloneRows(mkRow()))
+                for (let fn of ['insert', 'insertBulk', 'save', 'del']) {
+                    for (let data of [mkRow(), [{ id: 'new' }, mkRow()]]) {
+                        evs = []
+                        assert.equal(await wo[fn](data).then(() => 'resolved', (e) => e.message), msg, `${fn} ${C.name}`)
+                        assert.deepEqual(evs, [[fn, null, msg]])
+                    }
+                }
+            }
+        }
+        assert.deepEqual(await wo.select(), [{ id: 'old', v: 1 }])
+
+        //對照: 長度本來就是0者(未分離)照存
+        await wo.insert([{ id: 'b0', f: Buffer.alloc(0) }, { id: 'b1', f: new Uint8Array(0) }, { id: 'b2', f: new ArrayBuffer(0) }])
+        for (let id of ['b0', 'b1', 'b2']) {
+            assert.equal((await wo.selectByPk(id)).f.length, 0)
+        }
+        await wo.close()
+    })
 
 })

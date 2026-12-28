@@ -49,3 +49,7 @@
 | 2026-12-27 | 自有套件 | wsemi 或 w-orm 共用層(共用函數候選) | `src/chkStoreOpt.mjs`(`chkOpt`、`getLoc`)於 w-orm-lmdb、w-orm-level、w-orm-lowdb 為同一份,另四個 w-orm 套件套用統一規格 T14 時亦需要;連同 `cloneRows`、`hasRows`、`dropUndefined` 評估抽至 wsemi | 帳本 R-STOREOPT-01;統一規格 T14 |
 | 2026-12-27 | 自有套件 | w-orm-lmdb、w-orm-level | Windows 上名稱結尾為點者(`k` 與 `k.`)落到同一資料夾,兩個實例共用同一份資料而沒有提示.已裁示並處置(oa1681b): 任一段以點結尾者建構時拒絕 | 帳本 R-STOREOPT-01 規則 7 |
 | 2026-12-27 | 自有套件 | w-orm-lmdb、w-orm-level、w-orm-lowdb | 只有大小寫不同之名稱(`k`、`K`)於不分大小寫之檔案系統為同一資料夾或檔;單看一個名稱無從判定,現況照收並於 README 註明.要處置者須於開啟時比對實際之資料夾名稱 | 帳本 R-STOREOPT-01〈已知限制〉 |
+| 2026-12-28 | 自有套件 | w-orm-level、w-orm-lowdb(`src/cloneRows.mjs`) | #46 三套件原為同一份之 `cloneRows.mjs`,本套件已改用 wsemi 1.9.129 之 `cloneData`.建議另二套件同步(同檔可直接取用),使用端可見之差異只有 `change` 事件之型別陣列、`DataView`(見 README) | 帳本 R-VIEWBYTES-01;`src/cloneRows.mjs` |
+| 2026-12-28 | 自有套件 | wsemi(`cloneData`) | #47 已分離(內容已轉移至他處)之型別陣列、`DataView`、`ArrayBuffer` 複製為長度 0 而不拋錯,使用端會把遺失之資料當成空值.建議於 JSDoc 載明;需要拒絕者須自行先試讀 | `src/cloneRows.mjs` 之 `copyBytes`;`test/unit-bufcopy.test.mjs` |
+| 2026-12-28 | 自有套件 | w-orm-lmdb(寫入) | #48 已分離之 `Buffer` 向來存成空值而沒有提示,型別陣列、`DataView`、`ArrayBuffer` 已分離者則整批拒絕.已裁示並處置(2026-12-28,晚於 1.0.128): 一致改為整批拒絕 | 帳本 R-VIEWBYTES-01;本輪改前改後比對 |
+| 2026-12-28 | 自有套件 | w-orm-level(`select`、`delAll`) | #49 承 #42: 已評估,可比照以主鍵取列.取回後依鍵之 UTF-8 位元組排序,`$in` 重複者去除;不需處理鍵長上限與 U+FFFD.差異有二: 他列無法解碼時不再整批失敗,鍵與列內 `id` 不同者不能以列內之 `id` 查得.量測 20,000 列由 42 毫秒降為 0.1 毫秒;工作量約半輪至一輪 | 第 1685 項報告〈另評估〉;w-orm-level `src/WOrmLevel.mjs:782`、`:1704` |

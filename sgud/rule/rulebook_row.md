@@ -17,11 +17,11 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 
 ## 列處理函數
 
-`src/cloneRows.mjs`、`src/hasRows.mjs`、`src/dropUndefined.mjs`(另 `src/chkStoreOpt.mjs`,R-STOREOPT-01)於 w-orm-lowdb、w-orm-level、w-orm-lmdb 檔名與內容相同,改其一須各套件同步;`src/viewsToBytes.mjs` 只有本套件需要.wsemi 尚無等價之函數.
+`src/cloneRows.mjs`、`src/hasRows.mjs`、`src/dropUndefined.mjs`(另 `src/chkStoreOpt.mjs`,R-STOREOPT-01)於 w-orm-lowdb、w-orm-level、w-orm-lmdb 檔名與內容相同,改其一須各套件同步;`src/viewsToBytes.mjs` 只有本套件需要.`src/cloneRows.mjs` 自 2026-12-28 起(晚於 1.0.128)位元組值之複製改用 wsemi 之 `cloneData`(1.9.129 起),另二套件尚未同步.
 
 | 函數 | 行為 |
 |---|---|
-| `cloneRows(data)` | 陣列逐元素各自深拷貝,其餘整個深拷貝;`cloneDeep` 沿用原參照之 `BigInt64Array`、`BigUint64Array`、`Float16Array`、`SharedArrayBuffer` 另行複製;讀取拋錯者不攔截 |
+| `cloneRows(data)` | 陣列逐元素各自深拷貝,其餘整個深拷貝;位元組值以 wsemi 之 `cloneData` 複製(只含所指之一段);緩衝區已分離者(`Buffer`、型別陣列、`DataView`、`ArrayBuffer`)拋錯而整批拒絕;讀取拋錯者不攔截 |
 | `hasRows(data)` | 有效物件、有效陣列、或唯一元素為物件之陣列為 `true`;讀取拋錯者為 `false` |
 | `dropUndefined(value)` | 物件去除值為 `undefined` 之鍵、陣列之 `undefined` 與空位改 `null`、`Map` 去除該項、`Set` 之元素改 `null`,不論深度;不改寫輸入,無異動者回原參照 |
 | `viewsToBytes(value)` | 型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 換為同一段記憶體之 `Buffer`,遇 `Blob` 拋出 `errBlob`(同檔匯出之固定物件,以全等辨認),不論深度(物件、陣列、`Map` 之鍵與值、`Set`、`Error` 之 `cause`、`toJSON` 之回傳值),走訪之分派與編碼器一致;`Buffer`、`Uint8Array` 原樣;不改寫輸入,無異動者回原參照 |
@@ -35,7 +35,7 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 3. 作法為逐元素各自深拷貝(`cloneRows`):`cloneDeep` 對整個陣列只呼叫一次時,重複出現之物件於複本內仍為同一物件,`procPk` 寫入其一即改到其他.
 4. 各元素置於陣列內複製(`cloneDeepWith([v], …)[0]`),不以 `v` 為頂層:後者對頂層之函數與 `Error` 回傳空物件,會被當成沒有主鍵之列而寫入.
 
-**盤點指令**:`cloneRows\(data\)` 1(`cloneIn` 內);`let dc = cloneIn\(` 4;`cloneDeep\(` 3,皆為讀取側與事件(快取、回傳與事件之複本).新增會寫入呼叫端之列之入口,須經 `cloneRows`.
+**盤點指令**:`cloneRows\(data\)` 1(`cloneIn` 內);`let dc = cloneIn\(` 4;`cloneDeep\(` 1,為事件之複本;`cloneData\(` 2,為快取交出時之複本(`getData`).新增會寫入呼叫端之列之入口,須經 `cloneRows`.
 
 ## R-UNDEF-01 寫入之值為 `undefined` 之欄視為未給
 
@@ -121,7 +121,7 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 
 1. 型別陣列(`Buffer`、`Uint8Array` 以外)、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 於編碼前換為同一段記憶體之位元組(`Buffer.from(v.buffer, v.byteOffset, v.byteLength)`,後二者為 `Buffer.from(v)`),讀回為 `Buffer`,位元組數與內容與原值相同;不論深度.
 2. `insert`、`insertBulk`、`save`(預設與 `merge: false`)寫入者與「內容相同」之比對皆用轉換後之值(`toStored`),同值再存 `nModified` 為 0.
-3. 轉換後之 `Buffer` 與複本共用記憶體而不再複製,故複製輸入時各種位元組值皆須真正複製(`cloneRows`、`cloneData`),呼叫後改動原值不影響存入者;`useCache` 之快取交出時亦同,改動查詢所得之列不影響其後之查詢.不得以 `slice` 複製:`Buffer` 者與原值共用記憶體,長度為 0 之 `SharedArrayBuffer` 者拋錯.**不得只靠 `cloneDeep`**:其不複製 `BigInt64Array`、`BigUint64Array`、`Float16Array`、`SharedArrayBuffer`;打包後之 `dist` 內另以 `buffer.slice()` 複製 `Buffer`(lodash 依有無 `exports` 與 `module` 判定),直接使用 `src` 時則不然,故測試須含打包後之條件(`test/unit-bufcopy.test.mjs`).
+3. 轉換後之 `Buffer` 與複本共用記憶體而不再複製,故複製輸入時各種位元組值皆須真正複製(`cloneRows`、`cloneData`),呼叫後改動原值不影響存入者;`useCache` 之快取交出時亦同,改動查詢所得之列不影響其後之查詢.不得以 `slice` 複製:`Buffer` 者與原值共用記憶體,長度為 0 之 `SharedArrayBuffer` 者拋錯.**不得只靠 `cloneDeep`**:其不複製 `BigInt64Array`、`BigUint64Array`、`Float16Array`、`SharedArrayBuffer`;打包後之 `dist` 內另以 `buffer.slice()` 複製 `Buffer`(lodash 依有無 `exports` 與 `module` 判定),直接使用 `src` 時則不然,故測試須含打包後之條件(`test/unit-bufcopy.test.mjs`).位元組值一律以 wsemi 之 `cloneData` 複製,不自行分派;惟其將已分離之緩衝區複製為長度 0,會存成空值而沒有提示,故 `cloneRows` 於複製前先試讀(`copyBytes`),拋錯者整批 `reject`(`Buffer` 亦同,2026-12-28 起).**已知限制**:`Map` 之鍵為物件者(含位元組值)不複製(lodash 與 `cloneData` 皆然),呼叫後、完成前改寫會影響存入之內容;已分離者於編碼時拒絕(`save` 為該筆 `ok: 0`),`del` 不檢查.來自他領域(`vm`、jest)之 `ArrayBuffer`、`SharedArrayBuffer`、`Map`、`Set` 編碼器認不出而存為空物件,全族同形,另案(主控排程第 1693 項).
 4. 主鍵取自轉換前之列;列之 `toJSON` 所回者須含同一主鍵(R-ROWKEY-01).
 5. 轉換之走訪須與編碼器之分派一致;編碼器改版或開啟 `moreTypes`、`structuredClone` 等選項時須重新核對.
 6. `Blob`(含 `File`)之內容只能非同步取得,編碼器會存為 `{}` 而不報錯,故 `insert`、`insertBulk`、`save`(預設與 `merge: false`)任一筆含之者,不論深度,整批 `reject` 且不寫入任何一筆,訊息為 `can not <入口> by data[k] which contains a Blob`,`error` 事件恰一次.`save` 於任何寫入之前檢查全部之列(`procBlob`),不得降為該筆 `ok: 0`;其他無法編碼者仍依 R-WRITE-02 只影響該筆.

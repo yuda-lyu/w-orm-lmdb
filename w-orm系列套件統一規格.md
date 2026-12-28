@@ -68,6 +68,8 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 
 「已關閉」自呼叫 `close()` 起算，含關閉尚未完成之期間（如等待未完成之寫入）。通過入口後才被關閉之操作，其後尚須存取資料庫之步驟同屬整批性錯誤，以 `reject` 回報，不得降為逐筆 `ok: 0`，亦不得以未命中等正常結果回應；已於關閉前完成全部資料庫存取者（如讀取已完成、條件無命中、全數為無效輸入）照常回傳其結果。整批性錯誤發生於處理中途時，先前已處理之筆不回滾；已於該筆定案後發出之逐筆事件（`save` 之 `insert`、逐筆失敗之 `error`）不收回，尚未發出者不補發，整批之 `change` 不發出（T10.2），呼叫端須重新讀取確認（2026-12-25 釐清）。
 
+讀取分段進行之套件，`close()` 須等候已通過入口之讀取完成後才關閉，該讀取照常回傳其結果；等候期間之新操作仍依本條以 `reject` 回報。
+
 ### T5 輸入無效之處置
 
 「輸入無效」指傳入之 `data` 既非有效物件亦非有效陣列。此時不視為錯誤，回傳空結果：
@@ -160,6 +162,8 @@ option 對回傳形式之切換須為**靜態**：呼叫點寫死取值即知回
 若某一範圍無法保證（受限於後端或其驅動層），須明確標示，並說明：失效時的**具體後果**（哪些欄位會失準、資料是否會損毀）、**實測依據**（平台、版本、條件、發生率），以及**建議的迴避方式**（單一寫入者、跨行程鎖等）。
 
 不得只寫「支援併發」而不界定範圍。呼叫端據以決定是否需要自行加鎖，此資訊缺漏會直接導致誤用。
+
+整表讀取須同步迭代；持有明確之讀交易（或後端之等效快照）時，才可於各段之間讓出，且同時進行之分段讀取須有上限。分段讀取之結果須為同一時點，並於 README 寫明該時點為呼叫當下或輪到其讀取時。
 
 ### T9 讀取函數不得有副作用
 
@@ -331,7 +335,7 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 
 - **範圍**：建構之 `opt` 本身，與決定資料寫到哪裡之鍵：`opt.url`、`opt.db`、`opt.cl`，以及 w-orm-reladb、w-orm-mdb 之 `opt.storage`、`opt.fdModels`。其他鍵（`useCache`、`autoGenPk`、`logDetail`、`funLog` 等）不適用：可讀而型別不符者忽略並用預設。
 - **未給**：`undefined`、`null` 為未給，取該套件之預設。
-- **無效**：`opt` 給了而不是物件，或上列之鍵給了而不是有內容之字串者，一律拒絕，**不得改用預設**——改用預設時，資料寫進沒有人指定之位置而沒有任何提示。只有空白之字串為有內容，照收。
+- **無效**：`opt` 給了而不是物件，或上列之鍵給了而不是有內容之字串者，一律拒絕，**不得改用預設**——改用預設時，資料寫進沒有人指定之位置而沒有任何提示。只有空白之字串為有內容，照收（w-orm-postgresql 之 `opt.url` 除外，依下表拒絕）。
 - **處置**：建構時同步拋 `Error`，先於任何連線、建立檔案或資料夾、開啟資料庫。
 - **訊息**：固定詞彙，不回顯輸入值。
 
@@ -343,15 +347,23 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 | 鍵之值含孤立代理字元 | 依 T12 |
 | 組成路徑之名稱，任一段以點結尾 | `invalid opt.<鍵>: must not end with a dot` |
 | 組成儲存鍵之名稱含分隔字元（冒號） | `invalid opt.<鍵>: must not contain a colon` |
+| 名稱逾後端之長度上限，而後端截短者（PostgreSQL，63 位元組） | `invalid opt.<鍵>: must not be longer than 63 bytes` |
+| w-orm-reladb、w-orm-mdb 之 `opt.storage` 之最末段以半形空白結尾 | `invalid opt.storage: must not end with a space` |
+| w-orm-postgresql 之 `opt.url` 未以 `postgresql://` 等開頭，或其前有空白 | `invalid opt.url: must start with a scheme such as postgresql://` |
+| w-orm-postgresql 之 `opt.url` 於主機之後另有路徑 | `invalid opt.url: must not contain a database name, use opt.db` |
 
 - **物件之判定**：一般物件、類別實例、無原型物件、模組命名空間皆收，繼承之鍵照讀；字串、數值、函數、陣列與 `Map`、`Date`、包裝物件等內建型別不收。
 - **每鍵只讀一次**：一次建構內，檢核之值即使用之值。
 - **不同之名稱不得落到同一處**（2026-12-27 修正輪）：兩個不同之名稱會指到同一份資料者，一律拒絕，不得由後開者讀寫到先開者之資料。各平台之判定相同，不因執行之平台而異。
-  - **組成路徑之名稱**：以 `/` 與 `\` 分段，任一段以點結尾者拒絕（Windows 去除該點，`k.` 與 `k` 為同一處）；段落為 `.`、`..` 者為有效路徑，照收；開頭之磁碟代號不計入分段，`C:./k` 照收。結尾為空白者於 Node 為另一處，照收。
+  - **組成路徑之名稱**：以 `/` 與 `\` 分段，任一段以點結尾者拒絕（Windows 去除該點，`k.` 與 `k` 為同一處）；段落為 `.`、`..` 者為有效路徑，照收；開頭之磁碟代號不計入分段，`C:./k` 照收。結尾為空白者於 Node 為另一處，照收；例外為 w-orm-reladb、w-orm-mdb 之 `opt.storage`，其檔案由 sqlite、Jet 開啟而非 Node，於 Windows 以空白結尾之檔名與去除該空白者為同一檔，故最末段以半形空白結尾者拒絕，資料夾段落照收。
   - **組成儲存鍵之名稱**：以分隔字元將數個名稱組成一個儲存鍵者（w-orm-lowdb 之 `<db>:<cl>`），各名稱不得含該字元，否則 `a:b` 配 `c` 與 `a` 配 `b:c` 為同一鍵。
+  - **連線目標之名稱不套**：w-orm-mongodb、w-orm-postgresql、w-orm-reladb 之 `opt.url`、`opt.db`、`opt.cl` 為連線字串、資料庫名與資料表名，不組成檔案路徑，不套以點結尾之規則；w-orm-reladb 之 `opt.storage`、`opt.fdModels` 照套，`file:` 開頭之 `opt.storage` 除外。w-orm-mdb 之 `opt.url`、`opt.db`、`opt.cl` 亦不套，`opt.storage`、`opt.fdModels` 照套，`file:` 開頭者無例外。
+  - **名稱依字面使用**：連線目標之名稱以引數或物件之欄交給驅動；驅動只收連線字串者，須使解析所得之名稱與所給者逐字相同，且其餘連線設定不因名稱而異。
+  - **資料庫由 `opt.db` 決定**：w-orm-postgresql 之連線網址可於路徑或參數另寫資料庫名稱，故所連之資料庫一律為 `opt.db` 所給者，與 `opt.url` 之寫法無關：主機之後另有路徑者拒絕，只有一個 `/` 者視同沒有；`?` 後之連線參數照交驅動，其中之資料庫名稱不採用。驅動認不出主機之寫法（省略 `postgresql://` 者等）會改連預設之主機，一律拒絕；只有參數者與 Unix socket 之資料夾照收。
+  - **名稱之長度上限**：後端對逾長之名稱截短而不報錯者（PostgreSQL 為 63 位元組，UTF-8），建構時拒絕，資料庫、schema、資料表各段分別計，引號不計；恰為上限者照收。建表函數（`createTable`）所收之表名同此計法，以整批性錯誤 `reject`。後端自身會報錯者不另檢。
   - **不檢**：只有大小寫不同之名稱，於不分大小寫之檔案系統（Windows、macOS 之預設）為同一處；是否相同取決於檔案系統而不取決於名稱，由各套件 README 載明。
 - **共用實作**：w-orm-lmdb、w-orm-level、w-orm-lowdb 之 `src/chkStoreOpt.mjs` 與測試案例表 `test/tools/storeOptCases.mjs` 為同一份，改其一須各套件同步。
-- **現況**：w-orm-lmdb、w-orm-level、w-orm-lowdb 已套；w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb 待乙輪。
+- **現況**：w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb 已套，後四者亦用上述同一份共用檔（w-orm-mdb 自 w-orm-reladb 匯入）。
 
 ---
 
@@ -681,6 +693,8 @@ T8 已完成：README 已宣告單一行程內（同一實例，或同一路徑�
 
 **2026-12-26 增訂之五項：皆符合**（1.2.89 起；於 MongoDB 8 之 standalone 與 replica set 實跑）：同一批內多次出現而未帶主鍵之同一物件各自為一列；`undefined` 欄視為未給，不存入亦不改寫為 `null`；`[{}]` 為一列沒有主鍵之資料；空批仍檢核選項；`save` 同批同主鍵依輸入次序套用，較後一筆與較前者寫入後之內容相同時 `nModified` 為 `0`。
 
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.2.90）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者於建構時拋錯，先於建立 `MongoClient` 與任何連線。三鍵不組成路徑，以點結尾者照收。`opt.db`、`opt.cl` 以引數交給驅動，依字面使用。檔案儲存用 `<cl>.files`、`<cl>.chunks` 兩個資料表，其名稱不檢，README 載明不可並用之名稱。
+
 **`insert`（晚於 1.2.87）**：全有全無，只略過主鍵已存在者。其他唯一欄位衝突、驗證失敗、斷線、逾時等皆整批 `reject`，拋出者為第 1 筆真正失敗者，`writeErrors` 內各筆之索引為輸入陣列之位置。去重後只有 1 筆者單次寫入；2 筆以上依部署判定（同 `insertBulk`）：有交易可用者以交易達成（先於交易內查出已存在者，只送其餘），standalone 以補償達成（刪除本批於用戶端產生之 `_id`）。重複鍵屬哪個索引以伺服器訊息之固定開頭判定，非主鍵索引者再以主鍵查一次，已存在即略過。補償失敗者 `reject` 之訊息為 `can not undo partial insert, some data may remain`，原錯誤置於 `cause`。
 
 **補償之限制**：補償前他方已看得到該列，其 `insert` 會略過、其 `save` 會更新成功，該列其後隨補償消失；行程中途終止者殘留；逾時或斷線而伺服器較晚完成寫入者殘留。須避免者用 replica set。
@@ -740,6 +754,8 @@ GridFS 之寫入係先寫 chunks 再寫 files 文件，故違反唯一索引時 
 - `[{}]`（T5）：符合。`insert`、`insertBulk`、`save` 整批 `reject`，`del` 為該筆 `ok: 0` 並附 `err`。
 - 空批之選項檢核（T5）：符合。`save` 之 `option`、`option.autoInsert` 讀取即拋錯者於空批同樣 `reject`。
 - `save` 同批同主鍵：符合。依輸入次序逐一送出；較後一筆與較前者寫入後之內容相同時 `nModified` 為 `0`。
+
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.111）。`opt`、`opt.url`、`opt.db`、`opt.cl` 給了而無效者於建構時拋錯，先於任何連線。三鍵不組成路徑，以點結尾者照收。資料庫一律為 `opt.db` 所給者，依字面使用；`opt.url` 之連線參數照交驅動，未以 `postgresql://` 等開頭者與於主機之後另有路徑者拒絕。`opt.db`，與 `opt.cl` 之 schema、資料表名各段逾 63 位元組者拒絕；`createTable` 之表名同此，訊息為 `invalid createTable: invalid table name`。
 
 **二進位值：已實作**（2026-12-26，晚於 1.0.109）。第一層欄位值為 `Buffer`、型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者以所指範圍之位元組送出，`BYTEA` 欄讀回為 `Buffer`；JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。第一層欄位值為 `Blob`（含 `File`）者，`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k].<欄>]`）；自帶 `toJSON` 或 `toPostgres` 者以其回傳值存入。
 
@@ -804,6 +820,8 @@ PostgreSQL 之協定以 int16 記綁定參數個數，上限為 65535，故單�
 - `[{}]`（T5）：為一列沒有主鍵之資料，補主鍵後寫入，`autoGenPk` 為 `false` 時整批 `reject`；`del` 為該筆 `ok: 0` 並附 `err`。
 - 空批之選項檢核（T5）：四函數與有資料時相同，含選項讀取即拋錯、實例已關閉、交易已結束者；選項無誤者回空結果且不連線。
 - `save` 同批同主鍵：依輸入次序套用；較後一筆與較前者寫入後之內容相同時 `nModified` 為 `0`。
+
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.1.106）。`opt`、`opt.url`、`opt.db`、`opt.cl`、`opt.storage`、`opt.fdModels` 給了而無效者，不論後端是否用到該鍵，於建構時拋錯，先於建立 `Sequelize`、任何連線與任何檔案。`opt.storage`、`opt.fdModels` 之任一段以點結尾者，與 `opt.storage` 之最末段以半形空白結尾者亦拒絕，`file:` 開頭之 `opt.storage` 除外。`opt.db`、`opt.cl` 依字面使用（`opt.db` 以引數交給 `Sequelize`，不組進網址）；SQL Server 比對資料庫名稱時不計結尾空白，由 README 載明。專屬函數 `genModelsByDB` 之 `option.db`、`option.fdModels`、`option.storage` 同此處置，訊息以 `invalid option.` 開頭。
 
 **二進位值：已實作**（2026-12-26，晚於 1.1.104；此前存成其文字而不報錯）。`BLOB` 欄收到型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 者，`insert`、`insertBulk`、`save` 皆存入所指範圍之位元組（含長度 0，mssql 亦同），讀回為 `Buffer`；欄有 setter 者，setter 收到呼叫端所給之值。非 `BLOB` 欄不轉換，JSON 欄內層之位元組值依 `JSON.stringify` 之結果存入。會存入資料庫之 `Blob`（含 `File`），`insert`、`insertBulk` 整批 `reject` 且不寫入任何一筆，`save` 為該筆 `ok: 0`（`invalid data: a Blob can not be stored at [data[k].<欄>]`）；`VIRTUAL` 欄、非 model 之鍵、由 setter 轉為他值者，以及 JSON 欄而自帶 `toJSON` 者不在此限。
 
@@ -890,7 +908,7 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 
 主鍵欄位由建構時之 `opt.pk` 指定，預設為 `id`，**已支援由呼叫端指定**，`select` 以外之六函數皆以該欄位認定主鍵，已於類別註解與 `selectByPk` 註解載明。本套件經執行檔 `connMDB.exe`（C# 源碼於 `srcCs/MdbBridge.cs`，以 Windows 內建 csc 編譯）操作 Windows 內建之 Jet 4.0 引擎，僅支援 `.mdb`（Jet4）不支援 `.accdb`；僅能於 Windows 操作，其他系統可安裝與匯入，各資料庫操作則 `reject`（`operating system is not windows`）。
 
-已符合 T1–T13 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
+已符合 T1–T14 與七函數之全部規格，含 `insert` 之 `option.returnList`，無待處理項目。
 
 **2026-12-26 增訂之五項：全數符合**（1.0.125，Windows 11、Node 26、真 Jet 4.0 實跑）：
 
@@ -899,6 +917,8 @@ T10 之實作：`EventEmitter` 採 `wsemi` 之 `evem()`（即 `eventemitter3`）
 - `[{}]`（T5）：補主鍵後寫入一列；`autoGenPk` 為 `false` 時三個寫入函數整批 `reject`，`del` 為該筆 `ok: 0`。
 - 空批之選項檢核（T5）：`insert`、`insertBulk`、`save`、`del` 之 `option` 與其全部選項皆先於資料檢核。
 - `save` 同批同主鍵：依輸入次序生效，以最後一筆為準。同批已有較前者將寫入同一主鍵時，較後者一律送出 `UPDATE`，不以寫入前所讀之現值判定是否相同；故兩筆內容相同者，第二筆之 `nModified` 亦為 `1`。
+
+**儲存位置之設定（T14）：已套**（2026-12-27，晚於 1.0.127）。`opt`、`opt.url`、`opt.db`、`opt.cl`、`opt.storage`、`opt.fdModels` 給了而無效者於建構時拋錯，先於取得執行檔與任何檔案、資料夾之動作。`opt.storage`、`opt.fdModels` 之任一段以點結尾者，與 `opt.storage` 之最末段以半形空白結尾者亦拒絕：由 Jet 建立之檔案，其名稱結尾之點與空白會被去除。`opt.db` 不決定位置（一檔一庫），仍依同一規則檢核；`opt.cl` 為資料表名，依字面使用。專屬函數 `genModelsByTabs` 之 `fd` 同此處置：`undefined`、`null` 取 `./models`，其餘無效者拋錯而不寫任何檔，訊息以 `invalid fd:` 開頭。
 
 **執行檔為 one-shot：** 每次啟動各自開啟與關閉連線，故本套件**不持有跨呼叫之資料庫連線**。因此不提供 `option.transaction` 與 `genTransaction`——跨呼叫之交易於此架構下無從維持；交易僅用於**單次呼叫內部**（`insert` 多筆、`insertBulk`、帶條件之 `delAll`）。`init()` 所得之實例只持有供匯入 model 之 sequelize，其 `close()` 只關閉自己者且可重複呼叫；亦因無持久連線，T4 所稱「實例已關閉」之情形於本套件不存在。
 

@@ -1017,8 +1017,8 @@ describe('readable', function() {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
             //呼叫端給的值(9個站點、9次呼叫; opt本身與opt.url、db、cl之判定在chkStoreOpt.mjs, 見unit-storeopt): isestr 1(selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口, 內含iseobj與isearr)、isobj 1(procPk之元素)
-            //內部值(15次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 6(快取、結果、複製後之data 4處)
-            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 4, isarr: 6 })
+            //內部值(17次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 8(快取 2處、整表讀取是否已讀完、結果、複製後之data 4處)
+            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 4, isarr: 8 })
             assert.strictEqual(count(/\bhasRows\(/g), 4)
         })
 
