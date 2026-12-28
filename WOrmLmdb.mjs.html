@@ -81,6 +81,12 @@ import hasRows from './hasRows.mjs'
 import dropUndefined from './dropUndefined.mjs'
 import viewsToBytes, { errBlob } from './viewsToBytes.mjs'
 import { chkOpt, getLoc } from './chkStoreOpt.mjs'
+import { takeSeg, waitSeg, giveSeg, nextTurn } from './segGate.mjs'
+
+
+//nSegRow與msSeg, 讀取整表時每段之列數與毫秒數(擇先到者), 供select於各段之間讓出主執行緒(帳本R-READ-01規則3)
+let nSegRow = 200
+let msSeg = 4
 
 
 /**
@@ -104,7 +110,7 @@ import { chkOpt, getLoc } from './chkStoreOpt.mjs'
  * 註: 逐筆失敗時整批仍resolve，故收到本事件不表示該次呼叫失敗；正常結果(如查無數據、主鍵未命中、全數已存在)不發出本事件。
  *
  * 讀取(select、selectByPk，以及save、del、delAll內之讀取)可見本次呼叫前已提交之資料，含同一程序之其他實例與其他程序之提交；惟select於useCache開啟且快取命中時回傳快取。
- * select與delAll之條件於最上層(或最上層$and之任一項)以字串限定id者(等值、$eq、$in)，只讀取該些主鍵之列；其餘條件讀取整表，耗時隨列數與列之大小增加，期間佔用主執行緒，詳見select。
+ * select與delAll之條件於最上層(或最上層$and之任一項)以字串限定id者(等值、$eq、$in)，只讀取該些主鍵之列；其餘條件讀取整表，耗時隨列數與列之大小增加：select分段讀取而於各段之間讓出主執行緒，delAll則一次讀完，期間佔用主執行緒，詳見select。
  *
  * 主鍵(id)經LMDB鍵編碼後不可超過1978位元組(UTF-8；首字元碼小於28者另計1位元組跳脫)：insert與insertBulk遇之整批reject而不寫入任何一筆，save該筆ok為0；
  * 讀取側(selectByPk、del與save內之讀取)對超過者一律視為未命中。
@@ -177,8 +183,13 @@ import { chkOpt, getLoc } from './chkStoreOpt.mjs'
  */
 function WOrmLmdb(opt = {}) {
 
-    //_cache
+    //_cache, select之快取(全表數據); nDrop為重設次數, 供讀取整表期間得知是否曾重設
     let _cache = null
+    let nDrop = 0
+    let dropCache = () => {
+        _cache = null
+        nDrop++
+    }
 
     //getOptVal, 取opt之成員值(R-READABLE-01, 全族口徑A1與A2): 讀取拋錯一律為建構時同步throw之固定詞彙, 不轉出使用端物件(存取器、Proxy陷阱)拋出之文字:
     //opt本身不可讀(經chkReadable判定: 已撤銷之Proxy、get陷阱與Symbol.toStringTag拋錯者)為invalid opt; 容器可讀而該成員為拋錯之存取器(chkReadable不呼叫存取器)為invalid opt.&lt;名>
@@ -293,33 +304,124 @@ function WOrmLmdb(opt = {}) {
     //ee
     let ee = evem()
 
-    //readAll, 由資料庫讀取全部數據而不經快取, mode為呼叫之操作別, 供已關閉時之錯誤訊息使用, withKey為true時各筆改回{key,value}
-    let readAll = (mode, withKey = false) => {
+    //openScan, 開始讀取整表, 每讀得一列即呼叫take(列{key,value}, rows), 由take決定是否收入rows; 呼叫前須已重設讀交易, 用畢須於finally呼叫endScan
+    let openScan = (take) => {
+        return { it: client.getRange()[Symbol.iterator](), txn: null, take, rows: [] }
+    }
+
+    //stepScan, 同步讀取一段(nSegRow列或msSeg毫秒, 擇先到者), 回傳是否已讀完整表
+    //時間自讀得第一列後起算: 首次讀取之初始化耗時不計入, 列數少之表不致因此分段
+    let stepScan = (s) => {
+        let t0 = null
+        for (let k = 0; k &lt; nSegRow; k++) {
+            let r = s.it.next()
+            if (r.done) {
+                return true
+            }
+            s.take(r.value, s.rows)
+            let t = performance.now()
+            t0 = t0 ?? t
+            if (t - t0 >= msSeg) {
+                break
+            }
+        }
+        return false
+    }
+
+    //endScan, 歸還cursor與讀交易, 可重複呼叫; 歸還之錯誤不可掩蓋讀取之結果或原錯誤
+    //next()內拋錯(如數據無法解碼)時亦須呼叫, 否則讀交易將持續占用reader slot直到GC, 反覆失敗即耗盡全環境(含其他程序)之reader slot
+    let endScan = (s) => {
+        try {
+            s.it.return()
+        }
+        catch (err) {
+            //見上
+        }
+        try {
+            s.txn?.done()
+        }
+        catch (err) {
+            //見上
+        }
+        s.txn = null
+    }
+
+    //readAll, 由資料庫同步讀取全部數據而不經快取, 回傳{key,value}陣列, 供delAll使用: 其候選之列須於呼叫當下取得, 不分段(帳本R-DELALL-01), mode為呼叫之操作別, 供已關閉時之錯誤訊息使用
+    let readAll = (mode) => {
+        prepareRead(mode)
+        let s = openScan((kv, rows) => rows.push(kv))
+        try {
+            while (!stepScan(s)) {
+                //同步讀完全部
+            }
+        }
+        finally {
+            endScan(s)
+        }
+        return s.rows
+    }
+
+    //readTable, 由資料庫讀取全部數據而不經快取, 供select使用, 只收match判為命中之列(match為null者全收):
+    //第一段即讀完者回傳陣列, 呼叫端不需等待; 其餘回傳Promise, 每讀一段即讓出主執行緒
+    //讓出期間須持有明確之讀交易, 結果方為同一時點; 每個讀交易占一個reader slot(預設126, 跨程序共用), 故須先取得名額(takeSeg), 無名額者歸還後排隊
+    let readTable = (mode, match) => {
+
+        //take, 值為undefined之紀錄(他方寫入)亦照收
+        let take = ({ value }, rows) => {
+            if (match === null || match(value)) {
+                rows.push(value)
+            }
+        }
 
         //prepareRead, 須與其後之讀取同步執行
         prepareRead(mode)
 
-        //ltdt, 須同步迭代而不可用for await: for await逐筆讓出, 併發之select會交錯持有讀交易,
-        //讀前重設遇交易使用中且已有新提交時lmdb-js即另開讀交易, 致reader slot(預設126, 跨程序共用)耗盡而MDB_READERS_FULL
-        //須於finally呼叫return()歸還cursor: next()內拋錯(如數據無法解碼)時for...of不會呼叫return(),
-        //讀交易將被孤立而持續占用reader slot直到GC, 反覆失敗即耗盡全環境(含其他程序)之reader slot
-        let ltdt = []
-        let it = client.getRange()[Symbol.iterator]()
+        let s = openScan(take)
+        let held = false
         try {
-            for (let r = it.next(); !r.done; r = it.next()) {
-                ltdt.push(withKey ? { key: r.value.key, value: r.value.value } : r.value.value)
+            if (stepScan(s)) {
+                return s.rows
             }
+            s.txn = client.useReadTransaction() //尚未讓出, 故與迭代器所用者為同一個
+            held = takeSeg()
         }
         finally {
-            try {
-                it.return()
-            }
-            catch (err) {
-                //歸還cursor之錯誤不可掩蓋讀取之結果或原錯誤
+            if (!held) {
+                endScan(s)
             }
         }
 
-        return ltdt
+        return holdEnv(readRest(s, held))
+    }
+
+    //readRest, 續讀readTable之其餘各段; 未取得名額者排隊後重新讀取, 其時點為開始讀取時, 故仍可見呼叫前已提交之資料
+    //不檢查是否已關閉: close()會等候本函數結束(holdEnv), 等候期間isClosed()為true而已呼叫者須照常完成
+    let readRest = async (s, held) => {
+        try {
+            if (!held) {
+                await waitSeg()
+            }
+            await nextTurn()
+            if (!held) {
+
+                //排隊期間他次select已建立快取者直接使用
+                if (useCache &amp;&amp; isarr(_cache)) {
+                    return _cache
+                }
+
+                client.resetReadTxn()
+                s = openScan(s.take)
+                s.txn = client.useReadTransaction()
+            }
+            while (!stepScan(s)) {
+                await nextTurn()
+            }
+            return s.rows
+        }
+        finally {
+            endScan(s)
+            giveSeg()
+        }
     }
 
     //getFindPks, 由檢核後複本取得條件所限定之主鍵清單(R-PKFIND-01), 供只取該些主鍵之列而不讀整表; 條件不能由主鍵限定者回傳null
@@ -386,32 +488,56 @@ function WOrmLmdb(opt = {}) {
         return (v) => q.test(isobj(v) ? Object.assign(Object.create(null), v) : v)
     }
 
-    //getData, 供select使用, 依useCache使用快取, mode為呼叫之操作別, fc為檢核後之條件: 可由主鍵限定者只回傳該些主鍵之列, 仍須由呼叫端以fc判定
+    //getData, 供select使用, 依useCache使用快取, mode為呼叫之操作別, fc為檢核後之條件, 回傳命中之列
     let getData = async(mode, fc) => {
+
+        //match, 與delAll共用同一逐筆判定; 複本無自有鍵(未給、undefined、{})為全部而無須判定, 為null
+        let match = Reflect.ownKeys(fc).length > 0 ? mkMatch(fc) : null
+        let pick = (vs) => match === null ? vs : vs.filter(match)
 
         //check
         if (useCache &amp;&amp; isarr(_cache)) {
-            return cloneData(_cache) //與外部使用數據脫勾, 含位元組值
+            return pick(cloneData(_cache)) //與外部使用數據脫勾, 含位元組值
         }
 
         //pks, 快取須為全表數據, 故開啟useCache者不以主鍵取列
         let pks = useCache ? null : getFindPks(fc)
         if (pks !== null) {
-            return map(readByPks(mode, pks), 'value')
+            return pick(map(readByPks(mode, pks), 'value'))
         }
 
-        //ltdt
-        let ltdt = readAll(mode)
+        //ltdt, 快取須為全表數據, 故開啟useCache者讀取後才判定; 只於分段者等待, 其餘不增加微任務
+        let n = nDrop
+        let ltdt = readTable(mode, useCache ? null : match)
+        if (!isarr(ltdt)) {
+            ltdt = await ltdt
+        }
 
         if (useCache) {
-            _cache = ltdt
-            return cloneData(ltdt) //與外部使用數據脫勾, 含位元組值
+            //讀取期間本實例有寫入者, 所得可能為寫入前之資料, 不可成為快取
+            if (n === nDrop) {
+                _cache = ltdt
+            }
+            return pick(cloneData(ltdt)) //與外部使用數據脫勾, 含位元組值
         }
         return ltdt
     }
 
-    //closing, close()遇備份進行中而須先等候其結束時為true(此時client尚未呼叫close, status仍為'open'), 令實例於等候期間即視為已關閉而拒絕新操作;
-    //無備份進行中時close()同步呼叫client.close(), status即時轉'closing', 此旗標恆為false, 行為與未加備份功能前相同
+    //pmHolds, close()須等候其結束者(備份與分段讀取, 各元素為恆不reject之Promise): 其進行中關閉環境者, 備份將使行程段錯誤(實測lmdb-js 3.5.6於Windows, 離開碼139), 分段讀取則失敗
+    let pmHolds = new Set()
+
+    //holdEnv, 登記pm為close()須等候者並原樣回傳, 須於呼叫之同步階段登記, close()於呼叫後立即執行亦能見到
+    let holdEnv = (pm) => {
+        let pmSettled = pm.then(() => {}, () => {})
+        pmHolds.add(pmSettled)
+        pmSettled.then(() => {
+            pmHolds.delete(pmSettled)
+        })
+        return pm
+    }
+
+    //closing, close()須先等候pmHolds時為true(此時client尚未呼叫close, status仍為'open'), 令實例於等候期間即視為已關閉而拒絕新操作;
+    //無須等候時close()同步呼叫client.close(), status即時轉'closing', 此旗標恆為false
     let closing = false
 
     //isClosed, close()後lmdb之status由'open'轉'closing', 待未完成之寫入結束後再轉'closed', 二者皆為終態,
@@ -826,6 +952,12 @@ function WOrmLmdb(opt = {}) {
      * 1. 只讀取給定主鍵之列者，他列無法解碼時不受影響；讀取整表者整批reject。
      * 2. 只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或1.0.126以前存入toJSON所回傳之另一id者)不能以其列內id查得，須以其他欄位為條件。
      *
+     * 讀取整表時每讀一段(200列或4毫秒，擇先到者)即讓出主執行緒，令其他請求與計時器得以執行；未滿200列而於4毫秒內讀完者不讓出。
+     * 1. 結果為同一時點之內容，讀取期間之寫入與刪除不影響該次結果。
+     * 2. 同一程序內(各實例合計)同時進行之分段讀取至多4個，超過者依先後排隊。時點為呼叫當下，排隊者則為輪到其讀取時，皆含呼叫前已提交之資料。
+     * 3. 讀取或排隊期間呼叫close()者，該次照常完成，close()等其完成後才關閉。
+     * 4. useCache為true者，交出前之複製不分段，期間佔用主執行緒。
+     *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入查詢條件物件(系列白名單，規則同delAll之第1-3點); 未給、undefined或{}回傳全部數據; 非條件物件或白名單外運算子整批reject
      * @returns {Promise} 回傳Promise，resolve回傳數據，reject回傳錯誤訊息
@@ -853,21 +985,8 @@ function WOrmLmdb(opt = {}) {
 
         try {
 
-            //ltdt
-            let ltdt = await getData('select', fc)
-            // console.log('select ltdt',ltdt)
-
-            //filter, 複本無自有鍵(未給、undefined、{})為全部
-            if (Reflect.ownKeys(fc).length > 0) {
-
-                //find, 與delAll共用同一逐筆判定
-                res = ltdt.filter(mkMatch(fc))
-                // console.log('select(find) ltdt',res)
-
-            }
-            else {
-                res = ltdt
-            }
+            //res, 命中之列
+            res = await getData('select', fc)
 
             //check
             if (!isarr(res)) {
@@ -1084,7 +1203,7 @@ function WOrmLmdb(opt = {}) {
         }
 
         //update, 不能保證插入多少, 一律重設快取
-        _cache = null
+        dropCache()
 
         //emit, 於change可能須使用select, 故須放在重設快取之後
         if (!isErr) {
@@ -1212,7 +1331,7 @@ function WOrmLmdb(opt = {}) {
         }
 
         //update, 不能保證插入多少, 一律重設快取
-        _cache = null
+        dropCache()
 
         //emit, 於change可能須使用select, 故須放在重設快取之後
         if (!isErr) {
@@ -1488,7 +1607,7 @@ function WOrmLmdb(opt = {}) {
                 if (inserted) {
 
                     //update, 不能保證插入多少, 一律重設快取
-                    _cache = null
+                    dropCache()
 
                     //evs, 待整批定案後發出
                     evs.push(() => {
@@ -1520,7 +1639,7 @@ function WOrmLmdb(opt = {}) {
         }
 
         //update, 不能保證變更多少, 一律重設快取
-        _cache = null
+        dropCache()
 
         //emit, 於change可能須使用select, 故須放在重設快取之後
         //逐筆事件依序先發出, 故必早於本整批change
@@ -1700,7 +1819,7 @@ function WOrmLmdb(opt = {}) {
         }
 
         //update, 不能保證刪除多少, 一律重設快取
-        _cache = null
+        dropCache()
 
         //emit, 於change可能須使用select, 故須放在重設快取之後
         //逐筆事件依序先發出, 故必早於本整批change
@@ -1749,6 +1868,7 @@ function WOrmLmdb(opt = {}) {
      * 是否命中以刪除當下為準：呼叫後他人已改為不符條件或已先刪除者，不刪亦不計入nDeleted；呼叫後他人才新增或才改為符合條件者，不保證刪除，須連同刪除者請於他人寫入完成後再呼叫一次。
      * 上述保證只及於同一程序內之寫入，多個程序同時寫入者不保證(見README)。刪除依資料庫之實際鍵。
      * 讀取範圍同select(見select): 條件以字串限定id者只讀取該些主鍵之列，他列無法解碼時仍可刪除；鍵與列內id不同之列不能以其列內id刪除，須以其他欄位為條件。
+     * 其餘條件於呼叫當下一次讀完整表而不分段，期間佔用主執行緒：分段讀取會拉長讀取至刪除之間隔，其間他人才改為符合條件之列即不被刪除。
      *
      * @memberOf WOrmLmdb
      * @param {Object} [find={}] 輸入刪除條件物件，不給予find則代表刪除全部數據
@@ -1783,7 +1903,7 @@ function WOrmLmdb(opt = {}) {
             //刪除依資料庫之實際鍵而非數據之id欄位: 數據不帶有效id者(如他方寫入)以id刪除會拋錯, 致整表無從刪除
             //條件可由主鍵限定者只讀該些主鍵之列, 與select相同
             let pks = getFindPks(fc)
-            let ltkv = pks !== null ? readByPks('delAll', pks) : readAll('delAll', true)
+            let ltkv = pks !== null ? readByPks('delAll', pks) : readAll('delAll')
 
             //match, 有條件者之命中判定, 複本無自有鍵(未給、undefined、{})為全部而無須判定, 為null
             let match = Reflect.ownKeys(fc).length > 0 ? mkMatch(fc) : null
@@ -1847,7 +1967,7 @@ function WOrmLmdb(opt = {}) {
         }
 
         //update, 不能保證刪除多少, 一律重設快取
-        _cache = null
+        dropCache()
 
         //emit, 於change可能須使用select, 故須放在重設快取之後
         if (!isErr) {
@@ -1865,10 +1985,6 @@ function WOrmLmdb(opt = {}) {
 
         return res
     }
-
-    //pmBackups, 進行中之備份(各元素為恆不reject之Promise), 供close()等候: lmdb之備份(mdb_env_copy)於原生執行緒內讀取環境,
-    //其進行中關閉環境將使行程段錯誤(實測lmdb-js 3.5.6於Windows, 離開碼139), 故close()須待其結束
-    let pmBackups = new Set()
 
     //nBackup, 備份序號(暫存子資料夾命名用)
     let nBackup = 0
@@ -2024,13 +2140,8 @@ function WOrmLmdb(opt = {}) {
             }
         }
 
-        //pm, 以pmBackups登記(同步執行至首個await前, 故close()於呼叫後立即執行亦能見到)
-        let pm = core()
-        let pmSettled = pm.then(() => {}, () => {})
-        pmBackups.add(pmSettled)
-        pmSettled.then(() => {
-            pmBackups.delete(pmSettled)
-        })
+        //pm, close()須等候其結束
+        let pm = holdEnv(core())
 
         try {
             return await pm
@@ -2048,11 +2159,11 @@ function WOrmLmdb(opt = {}) {
     //close, 關閉內部LMDB env並釋放檔案鎖, close後該實例即報廢, 須重新new WOrmLmdb,
     //呼叫close()之後(含其未完成之關閉進行中)再呼叫任何操作函數將立即reject(訊息明示closed), 不與[查無資料]同形;
     //操作進行中被close者, 其後續步驟亦以整批性錯誤reject; 重複呼叫close()無妨, lmdb於關閉中與已關閉時皆正常回傳;
-    //備份進行中者(pmBackups)先令實例視為已關閉(closing)再等候其結束, 才關閉環境(進行中關閉環境將使行程段錯誤)
+    //備份與分段讀取進行中(含排隊中)者(pmHolds)先令實例視為已關閉(closing)再等候其結束, 才關閉環境
     let close = async () => {
-        if (pmBackups.size > 0) {
+        if (pmHolds.size > 0) {
             closing = true
-            await Promise.all([...pmBackups])
+            await Promise.all([...pmHolds])
         }
         if (client &amp;&amp; client.status !== 'closed') {
             await client.close() //lmdb root database之close(), 回傳Promise
@@ -2089,7 +2200,7 @@ export default WOrmLmdb
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 16:49:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 11:26:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

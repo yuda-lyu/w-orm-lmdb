@@ -90,7 +90,7 @@ err為錯誤訊息字串，內容與正規管道所送出者一致。
 整批性錯誤於reject之前發出；逐筆失敗於整批定案後依序發出，每筆一次，整批因整批性錯誤而reject者不發出。
 註: 逐筆失敗時整批仍resolve，故收到本事件不表示該次呼叫失敗；正常結果(如查無數據、主鍵未命中、全數已存在)不發出本事件。</p>
 <p>讀取(select、selectByPk，以及save、del、delAll內之讀取)可見本次呼叫前已提交之資料，含同一程序之其他實例與其他程序之提交；惟select於useCache開啟且快取命中時回傳快取。
-select與delAll之條件於最上層(或最上層$and之任一項)以字串限定id者(等值、$eq、$in)，只讀取該些主鍵之列；其餘條件讀取整表，耗時隨列數與列之大小增加，期間佔用主執行緒，詳見select。</p>
+select與delAll之條件於最上層(或最上層$and之任一項)以字串限定id者(等值、$eq、$in)，只讀取該些主鍵之列；其餘條件讀取整表，耗時隨列數與列之大小增加：select分段讀取而於各段之間讓出主執行緒，delAll則一次讀完，期間佔用主執行緒，詳見select。</p>
 <p>主鍵(id)經LMDB鍵編碼後不可超過1978位元組(UTF-8；首字元碼小於28者另計1位元組跳脫)：insert與insertBulk遇之整批reject而不寫入任何一筆，save該筆ok為0；
 讀取側(selectByPk、del與save內之讀取)對超過者一律視為未命中。
 註: 值非物件之紀錄(他方寫入)於insert與insertBulk視為已存在(以鍵判定)，於selectByPk、save與del視為不存在。</p>
@@ -149,7 +149,7 @@ opt.funLog給函數(label, safe, detail)時診斷輸出改只交給它而不寫c
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line131">line 131</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line137">line 137</a>
     </li></ul></dd>
     
 
@@ -674,7 +674,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1862">line 1862</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1978">line 1978</a>
     </li></ul></dd>
     
 
@@ -959,7 +959,7 @@ a target given that way is not recognised as being inside the table folder, and 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1508">line 1508</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1627">line 1627</a>
     </li></ul></dd>
     
 
@@ -1138,13 +1138,14 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
 判定與刪除於同一個寫交易內完成，全有全無：整批reject者(如刪除開始前被close、刪除中某筆無法讀取)一筆都不刪；刪除已開始後才close者，close等其完成而照常回傳。
 是否命中以刪除當下為準：呼叫後他人已改為不符條件或已先刪除者，不刪亦不計入nDeleted；呼叫後他人才新增或才改為符合條件者，不保證刪除，須連同刪除者請於他人寫入完成後再呼叫一次。
 上述保證只及於同一程序內之寫入，多個程序同時寫入者不保證(見README)。刪除依資料庫之實際鍵。
-讀取範圍同select(見select): 條件以字串限定id者只讀取該些主鍵之列，他列無法解碼時仍可刪除；鍵與列內id不同之列不能以其列內id刪除，須以其他欄位為條件。</p></li></ul></dd>
+讀取範圍同select(見select): 條件以字串限定id者只讀取該些主鍵之列，他列無法解碼時仍可刪除；鍵與列內id不同之列不能以其列內id刪除，須以其他欄位為條件。
+其餘條件於呼叫當下一次讀完整表而不分段，期間佔用主執行緒：分段讀取會拉長讀取至刪除之間隔，其間他人才改為符合條件之列即不被刪除。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1710">line 1710</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1830">line 1830</a>
     </li></ul></dd>
     
 
@@ -1322,7 +1323,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line923">line 923</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1042">line 1042</a>
     </li></ul></dd>
     
 
@@ -1613,7 +1614,7 @@ null僅可用於欄位等值、$eq、$ne。白名單外之運算子($not $nor $r
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1070">line 1070</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1189">line 1189</a>
     </li></ul></dd>
     
 
@@ -1779,7 +1780,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1203">line 1203</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line1322">line 1322</a>
     </li></ul></dd>
     
 
@@ -2108,13 +2109,20 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 <ol>
 <li>只讀取給定主鍵之列者，他列無法解碼時不受影響；讀取整表者整批reject。</li>
 <li>只讀取給定主鍵之列者以鍵查找，鍵與列內id不同之列(他方直接寫入，或1.0.126以前存入toJSON所回傳之另一id者)不能以其列內id查得，須以其他欄位為條件。</li>
+</ol>
+<p>讀取整表時每讀一段(200列或4毫秒，擇先到者)即讓出主執行緒，令其他請求與計時器得以執行；未滿200列而於4毫秒內讀完者不讓出。</p>
+<ol>
+<li>結果為同一時點之內容，讀取期間之寫入與刪除不影響該次結果。</li>
+<li>同一程序內(各實例合計)同時進行之分段讀取至多4個，超過者依先後排隊。時點為呼叫當下，排隊者則為輪到其讀取時，皆含呼叫前已提交之資料。</li>
+<li>讀取或排隊期間呼叫close()者，該次照常完成，close()等其完成後才關閉。</li>
+<li>useCache為true者，交出前之複製不分段，期間佔用主執行緒。</li>
 </ol></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line786">line 786</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line918">line 918</a>
     </li></ul></dd>
     
 
@@ -2293,7 +2301,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line858">line 858</a>
+        <a href="WOrmLmdb.mjs.html">WOrmLmdb.mjs</a>, <a href="WOrmLmdb.mjs.html#line977">line 977</a>
     </li></ul></dd>
     
 
@@ -2450,7 +2458,7 @@ option.merge給false則改為整筆覆寫：各筆於同一個LMDB寫交易內�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 27 2026 16:49:08 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 11:26:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
