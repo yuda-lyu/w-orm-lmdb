@@ -357,7 +357,7 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 | w-orm-postgresql 之 `opt.url` 未以 `postgresql://` 等開頭，或其前有空白 | `invalid opt.url: must start with a scheme such as postgresql://` |
 | w-orm-postgresql 之 `opt.url` 於主機之後另有路徑 | `invalid opt.url: must not contain a database name, use opt.db` |
 
-- **物件之判定**：一般物件、類別實例、無原型物件、模組命名空間皆收，繼承之鍵照讀；字串、數值、函數、陣列與 `Map`、`Date`、包裝物件等內建型別不收。
+- **物件之判定**：一般物件、類別實例、無原型物件、模組命名空間皆收，繼承之鍵照讀；字串、數值、函數、陣列與 `Map`、`Date`、包裝物件、`Blob`、`File`、`DOMException` 等內建型別不收，不看其標籤（T15.5）。
 - **每鍵只讀一次**：一次建構內，檢核之值即使用之值。
 - **不同之名稱不得落到同一處**（2026-12-27 修正輪）：兩個不同之名稱會指到同一份資料者，一律拒絕，不得由後開者讀寫到先開者之資料。各平台之判定相同，不因執行之平台而異。
   - **組成路徑之名稱**：以 `/` 與 `\` 分段，任一段以點結尾者拒絕（Windows 去除該點，`k.` 與 `k` 為同一處）；段落為 `.`、`..` 者為有效路徑，照收；開頭之磁碟代號不計入分段，`C:./k` 照收。結尾為空白者於 Node 為另一處，照收；例外為 w-orm-reladb、w-orm-mdb 之 `opt.storage`，其檔案由 sqlite、Jet 開啟而非 Node，於 Windows 以空白結尾之檔名與去除該空白者為同一檔，故最末段以半形空白結尾者拒絕，資料夾段落照收。
@@ -367,10 +367,66 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
   - **資料庫由 `opt.db` 決定**：w-orm-postgresql 之連線網址可於路徑或參數另寫資料庫名稱，故所連之資料庫一律為 `opt.db` 所給者，與 `opt.url` 之寫法無關：主機之後另有路徑者拒絕，只有一個 `/` 者視同沒有；`?` 後之連線參數照交驅動，其中之資料庫名稱不採用。驅動認不出主機之寫法（省略 `postgresql://` 者等）會改連預設之主機，一律拒絕；只有參數者與 Unix socket 之資料夾照收。
   - **名稱之長度上限**：後端對逾長之名稱截短而不報錯者（PostgreSQL 為 63 位元組，UTF-8），建構時拒絕，資料庫、schema、資料表各段分別計，引號不計；恰為上限者照收。建表函數（`createTable`）所收之表名同此計法，以整批性錯誤 `reject`。後端自身會報錯者不另檢。
   - **不檢**：只有大小寫不同之名稱，於不分大小寫之檔案系統（Windows、macOS 之預設）為同一處；是否相同取決於檔案系統而不取決於名稱，由各套件 README 載明。
-- **共用實作**：w-orm-lmdb、w-orm-level、w-orm-lowdb 之 `src/chkStoreOpt.mjs` 與測試案例表 `test/tools/storeOptCases.mjs` 為同一份，改其一須各套件同步。
-- **現況**：w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb 已套，後四者亦用上述同一份共用檔（w-orm-mdb 自 w-orm-reladb 匯入）。
+- **共用實作**：`src/chkStoreOpt.mjs` 與測試案例表 `test/tools/storeOptCases.mjs` 為 T15 所列之共用檔。
+- **現況**：w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb 已套。
 
 ---
+
+### T15 共用檔（2026-12-30）
+
+各套件對「何為一列、何為可讀、執行誰的程式」之判定須一致，故判定之實作為同一份檔案，不各自撰寫。
+
+#### T15.1 清單與同步
+
+下列各檔於七個套件（w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb、w-orm-postgresql、w-orm-reladb、w-orm-mdb）須**逐位元組相同**，含換行（LF）；改其一須同一輪改完各套件。
+
+| 檔 | 內容 | 驗其行為之測試 |
+|---|---|---|
+| `src/hasRows.mjs` | `hasRows`（預設匯出）、`isRow`、`isBuiltin` | `test/unit-hasrows.test.mjs` |
+| `src/copyBytes.mjs` | `copyBytes`（預設匯出）、`isUnreadable` | `test/unit-copybytes.test.mjs` |
+| `src/hideAccessors.mjs` | `hideAccessors`（預設匯出）、`findData` | `test/unit-hideaccessors.test.mjs` |
+| `src/chkStoreOpt.mjs` | `chkOpt`、`getLoc`（T14） | `test/unit-chkstoreopt.test.mjs`、`test/tools/storeOptCases.mjs` |
+
+- 上列之測試檔亦須相同。各套件另以自己之測試驗接線。
+- 檔內不寫任一套件之帳本條號，只引用本規格之條號；各套件之帳本各記其條。
+- 各套件之差異只由引數給予（`hideAccessors` 之 `opt`、`getLoc` 之 `chk`），不改檔案內容。
+- 可自另一個 w-orm 套件匯入，不另存一份（w-orm-mdb 之 `chkStoreOpt.mjs` 自 w-orm-reladb 匯入）。
+- `src/isSameJson.mjs`、`src/chkBigInt.mjs`、`src/toJsonRow.mjs` 只用於以 JSON 存放者，w-orm-lowdb、w-orm-level 兩者須相同。
+- **比對指令**（於 w-orm-lmdb 之根執行，引數為各套件之根）：`node test/tools/cmpShared.mjs <套件根> <套件根> …`；逐檔印出雜湊，有不同者離開碼為 1。
+
+#### T15.2 是否為一列與是否有列（`hasRows.mjs`）
+
+1. **一列**為一般物件、類別實例與無原型物件。是否為陣列只看 `Array.isArray`。帶自訂 `Symbol.toStringTag` 者須有自有可列舉字串鍵才是一列；有此種鍵者不讀其標籤。
+2. **內建型別**之物件與其子類別之實例，不論有無自有欄位、標籤是否自訂或讀取即拋錯，皆不是一列。先看內部槽（`Date`、`Map`、`Set`、`RegExp`、`Error`、包裝物件、位元組值、`Promise`、`arguments` 等，他領域者亦同）；沒有內部槽可判定者（`Blob`、`File`、`URL`、`DOMException` 等）看原型鏈上有無內建類別之原型，不逐一列名。`EventTarget` 為供繼承之基底類別，不計。判定不執行呼叫端之存取器，亦不執行原型鏈上 `Proxy` 之陷阱。
+3. **無數據**為 `[]`、不在陣列內之 `{}` 與不是一列之值，及唯一元素為 `undefined`、`null`、空字串、`NaN` 或空陣列之陣列；不看標籤。`[{}]` 為一列沒有主鍵之資料。不可讀者 `hasRows` 回 `false` 而不拋錯，由呼叫端另以可讀性檢核區分。
+
+#### T15.3 位元組值之複製（`copyBytes.mjs`）
+
+1. 位元組值（`ArrayBuffer`、`SharedArrayBuffer`、型別陣列含 `Buffer`、`DataView`）以內部槽判定，複製為獨立之一份，種類與內容不變；其餘回傳 `undefined`。
+2. 內容不能讀取者（緩衝區已分離，或縮小至容不下該檢視）拋錯，由各套件於入口整批拒絕，訊息為 `invalid data: must be a readable value`；長度為 0 而可讀者照常複製。
+3. 不讀取物件自帶之同名屬性（`buffer`、`byteLength` 等）。
+
+#### T15.4 遮蔽繼承之存取器（`hideAccessors.mjs`）
+
+寫入入口之資料複製後，檢核與寫入皆只讀複本，不執行呼叫端之程式。
+
+1. 複本之各層物件，繼承之存取器屬可列舉者或 `opt.keys` 所列者，以自有不可列舉之資料屬性遮蔽，值為略過存取器後原型鏈上之第一個資料屬性，沒有者為 `undefined`；自有欄位與原型不變。`opt.keys` 為該套件於複製後會自原型鏈讀取之鍵。
+2. `opt.keysRow` 所列者只於列遮蔽，巢狀值不遮蔽。
+3. 原型鏈上有 `Proxy` 而無從遮蔽者，原型改為本領域同類之原型（陣列、`Map`、`Set`、`Date`、位元組值），其餘為 `Object.prototype`；其後之讀取不執行其陷阱。
+4. 他領域之內建值（陣列與一般物件除外）改為本領域同類之原型；是否改換可由 `opt.isForeign` 決定。
+5. `opt.origins` 內者（未複製而仍為呼叫端之物件）不改動亦不走訪；原型恰為 `Date.prototype` 者不增加屬性。
+
+不是一列之元素不複製、不讀取其成員，原樣留在批次內：`insert`、`insertBulk`、`save` 據以整批拒絕，並於 `error` 事件之 `data` 交回；`del` 不讀取其主鍵，該筆 `ok: 0`，同批合法之列照刪。逐筆事件之 `data` 另行複製者，不得失去遮蔽。
+
+#### T15.5 `opt` 是否為物件（`chkStoreOpt.mjs`）
+
+1. 一般物件、類別實例、無原型物件、模組命名空間與自訂標籤之物件照收；`null` 為未給。
+2. 陣列與內建型別之物件一律拒絕，自訂或遮蔽標籤者亦同；內建型別之判定與 T15.2 第 2 項同源，不看標籤。
+3. 拒絕之訊息依 T14；其中不可讀者為 `invalid opt: must be a readable value`。已撤銷之 `Proxy` 由其後各鍵之讀取決定，結果相同。
+
+#### T15.6 現況
+
+w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb 已套（2026-12-30）；w-orm-postgresql、w-orm-reladb、w-orm-mdb 未套。
 
 ## 各函數規格
 

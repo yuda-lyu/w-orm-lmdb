@@ -6,7 +6,7 @@ import WOrm from '../src/WOrmLmdb.mjs'
 import { genRevoked, genTagThrow, genOwnKeysThrow, genGetterElem0, secrets } from './tools/hostile.mjs'
 
 
-//讀取即拋錯之輸入依原失敗通道拒絕(wsemi chkReadable), 規則見sgud/rule/rulebook.md R-READABLE-01(排程第557項規則二)
+//讀取即拋錯之輸入依原失敗通道拒絕(wsemi chkReadable), 規則見sgud/rule/rulebook_readable.md R-READABLE-01(排程第557項規則二)
 //規格(主控裁示; wsemi 1.9.69起判斷函數對讀取即拋錯之值一律回false而不拋錯, 原站點因此把「不可讀」當成「型別不符/輸入無效/未給」而靜默忽略或改用預設):
 //  R1 呼叫端給的資料容器(data)、選項(建構opt與各方法之option)、主鍵參數(selectByPk之pk): 判斷函數(iseobj、isearr、isestr、isbol、isobj)回false之分支內,
 //     以chkReadable分辨「不可讀」與「可讀而型別不符」; 探針置於判斷函數回false之後(有效輸入不多讀)
@@ -613,7 +613,7 @@ describe('readable', function() {
     })
 
 
-    //第557項全族對齊輪(2026-11-20, 條款A1~A6, 見sgud/rule/rulebook.md R-READABLE-01規則6~9與R-PKGIVEN-01): 逐代號釘住
+    //第557項全族對齊輪(2026-11-20, 條款A1~A6, 見sgud/rule/rulebook_readable.md R-READABLE-01規則6~9與rulebook_pk.md R-PKGIVEN-01): 逐代號釘住
     //  A1 選項容器本身不可讀(已撤銷之Proxy、get陷阱拋錯): invalid option(建構為invalid opt), 走原通道
     //  A2 存取器拋錯(容器可讀而其成員為拋錯之getter): 於讀取處捕捉, 轉invalid <名稱>: must be a readable value, 不轉出拋出之文字
     //  A3 複製階段之巢狀不可讀值: 轉invalid data: must be a readable value, 走與頂層不可讀相同之通道(error事件恰一次且data為null後reject, 資料庫不變)
@@ -1023,11 +1023,11 @@ describe('readable', function() {
             for (let n of names) {
                 got[n] = count(new RegExp(`\\b${n}\\(`, 'g'))
             }
-            //呼叫端給的值(10個站點、10次呼叫; opt本身與opt.url、db、cl之判定在chkStoreOpt.mjs, 見unit-storeopt): isestr 1(selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口)、isRow 2(isUnreadableData與del之元素)
-            //內部值(11次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 3(mkMatch與getValue之資料庫列、chkRowId之待寫入列〔已編碼成功者〕)、isarr 2(整表讀取是否已讀完、結果)
-            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 3, isarr: 2 })
+            //呼叫端給的值(10個站點、10次呼叫; opt本身與opt.url、db、cl之判定在chkStoreOpt.mjs, 見unit-storeopt): isestr 1(selectByPk之pk)、isbol 3(opt.useCache、autoGenPk、getOptBol)、hasRows 4(data四入口)、isRow 2(isUnreadableData與del之元素; 另1次為chkRowId之待寫入列, 屬內部值)
+            //內部值(10次呼叫): isestr 2(pkConflict 2處; getErrMsg之訊息自R-ERRMSG-01起改由wsemi getErrorMessage取得而不經isestr)、iseobj 4(資料庫列)、isobj 2(mkMatch與getValue之資料庫列)、isarr 2(整表讀取是否已讀完、結果)
+            assert.deepStrictEqual(got, { isestr: 3, isbol: 3, iseobj: 4, isearr: 0, isobj: 2, isarr: 2 })
             assert.strictEqual(count(/\bhasRows\(/g), 4)
-            assert.strictEqual(count(/\bisRow\(/g), 2)
+            assert.strictEqual(count(/\bisRow\(/g), 3)
         })
 
         it('chkReadable is imported from wsemi and called only at the classified sites (R1: after the judge function returned false)', function() {

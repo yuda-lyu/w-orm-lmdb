@@ -12,12 +12,14 @@ rollupFiles({
     fdTar,
     nameDistType: 'kebabCase',
     globals: {
+        'util': 'util',
         'lmdb': 'lmdb',
         'mingo': 'mingo',
         'fs': 'fs',
         'path': 'path',
     },
     external: [
+        'util',
         'lmdb',
         'mingo',
         'fs',

@@ -1,11 +1,10 @@
 import assert from 'assert/strict'
-import hasRows, { isRow } from '../src/hasRows.mjs'
 import { mkStore } from './tools/mkStore.mjs'
 
 
 //統一規格T5、rulebook R-ROWSHAPE-01: 是否為陣列只看Array.isArray, 自訂標籤(Symbol.toStringTag)而有欄位之物件為一列;
 //  insert、insertBulk、save之整批中有不是物件之元素者, 先於任何寫入整批拒絕, error事件恰一次, 不隨autoGenPk改變; del維持逐筆ok為0; 無數據之處置不變
-//  本檔與w-orm-lowdb、w-orm-level、w-orm-lmdb之同名檔內容相同
+//  判定函數本身之行為由unit-hasrows驗之; 本檔與w-orm-lowdb、w-orm-level、w-orm-lmdb之同名檔內容相同
 
 
 let WRITES = ['insert', 'insertBulk', 'save']
@@ -53,6 +52,14 @@ let BADS = [
     ['WeakMap', () => new WeakMap()],
     ['WeakSet', () => new WeakSet()],
     ['URL', () => new URL('http://127.0.0.1/')],
+    ['另掛欄位之Error', () => Object.assign(new Error('e'), { id: 'z' })],
+    ['另掛欄位之Blob', () => Object.assign(new Blob(['x']), { id: 'z' })],
+    ['另掛欄位之File', () => Object.assign(new File(['x'], 'f'), { id: 'z' })],
+    ['另掛欄位之URL', () => Object.assign(new URL('http://127.0.0.1/'), { id: 'z' })],
+    ['標籤為Object之Map', () => Object.defineProperty(new Map(), Symbol.toStringTag, { value: 'Object' })],
+    ['arguments', () => (function() {
+        return arguments
+    })('z')],
 ]
 
 
@@ -172,25 +179,19 @@ describe('unit-rowshape', function() {
         }
     })
 
-    it('isRow: 一般物件、類別實例、無原型物件與自訂標籤而有欄位者為一列, 其餘不是', function() {
-        class Row {}
-        for (let v of [{}, new Row(), Object.create(null), new Proxy({}, {}), tagged.own('X', { a: 1 }), tagged.getter('Array', { a: 1 }), tagged.proto('Map', { a: 1 })]) {
-            assert.equal(isRow(v), true)
-        }
-        let args = (function() {
-            return arguments
-        }(1))
-        for (let v of [...BADS.map((b) => b[1]()), Object(1), Object(1n), new DataView(new ArrayBuffer(1)), new SharedArrayBuffer(1), args, tagged.own('X', {}), new Blob(['x'])]) {
-            assert.equal(isRow(v), false, Object.prototype.toString.call(v))
-        }
-
-        //內建型別之物件另掛欄位者仍不為一列
-        for (let v of [new Date(0), new Map(), new Set(), /x/, new Error('x'), Object(1), new Uint8Array(1), new ArrayBuffer(1), Promise.resolve(), new WeakMap(), new WeakSet(), args]) {
-            assert.equal(isRow(Object.assign(v, { id: 'a' })), false, Object.prototype.toString.call(v))
+    it('error事件之data: 不是一列之元素原樣交回, 無效之Date、函數與Error亦同', async function() {
+        let vs = [new Date(NaN), () => 1, new Error('e'), new Map([['k', 1]]), 5, [1]]
+        for (let v of vs) {
+            for (let fn of WRITES) {
+                let { wo, evs } = await store.mk()
+                await rej(wo[fn]([{ id: 'a' }, v]))
+                assert.deepEqual([evs.length, evs[0][2].length, evs[0][2][0]], [1, 2, { id: 'a' }])
+                assert.ok(evs[0][2][1] === v)
+            }
         }
     })
 
-    it('不可讀者(標籤讀取即拋錯): isRow拋錯, hasRows回false, 各寫入函數整批拒絕而不寫入', async function() {
+    it('不可讀者(標籤讀取即拋錯): 各寫入函數與del整批拒絕而不寫入', async function() {
         let boom = () => {
             throw new Error('tag-boom')
         }
@@ -201,9 +202,6 @@ describe('unit-rowshape', function() {
             () => [Object.defineProperty({ id: 'z' }, Symbol.toStringTag, { get: boom })],
             () => [{ id: 'y' }, Object.defineProperty({ id: 'z' }, Symbol.toStringTag, { get: boom })],
         ]
-        assert.throws(() => isRow(mks[0]()), /tag-boom/)
-        assert.throws(() => isRow(mks[1]()), /tag-boom/)
-        assert.deepEqual(mks.slice(0, 4).map((mk) => hasRows(mk())), [false, false, false, false])
         for (let mk of mks) {
             for (let fn of [...WRITES, 'del']) {
                 let { wo, evs } = await store.mk()
@@ -245,11 +243,37 @@ describe('unit-rowshape', function() {
         }
     })
 
-    it('hasRows: 自訂標籤之物件有欄位者有列, 沒有欄位者無', function() {
-        for (let way of Object.keys(tagged)) {
-            for (let tag of TAGS) {
-                assert.equal(hasRows(tagged[way](tag, { a: 1 })), true)
-                assert.equal(hasRows(tagged[way](tag, {})), false)
+    it('del: 不是物件之元素帶拋錯之主鍵存取器(自有或繼承): 不讀取之, 該筆ok為0, 同批合法之列照刪', async function() {
+        let boom = {
+            get() {
+                throw new Error('PK-TRAP')
+            },
+            enumerable: true,
+            configurable: true,
+        }
+        let mks = {
+            'Error': () => new Error('e'),
+            '函數': () => () => 1,
+            '陣列': () => [1],
+            'Date': () => new Date(0),
+            'Map': () => new Map(),
+            'Blob': () => new Blob(['x']),
+            'arguments': () => (function() {
+                return arguments
+            })(1),
+        }
+        for (let [name, mk] of Object.entries(mks)) {
+            let own = Object.defineProperty(mk(), 'id', boom)
+            let up = mk()
+            Object.setPrototypeOf(up, Object.create(Object.getPrototypeOf(up), { id: boom }))
+            for (let v of [own, up]) {
+                let { wo, evs } = await store.mk()
+                await wo.insert([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
+                evs.length = 0
+                let ok = { n: 1, nDeleted: 1, ok: 1 }
+                assert.deepEqual(await wo.del([{ id: 'a' }, v, { id: 'b' }]), [ok, { n: 0, nDeleted: 0, ok: 0, err: 'invalid id: not a string at [data[1].id]' }, ok], name)
+                assert.deepEqual(evs.map((e) => [e[0], e[1]]), [['error', 'del'], ['change', 'del']])
+                assert.deepEqual(await wo.select(), [{ id: 'c' }])
             }
         }
     })

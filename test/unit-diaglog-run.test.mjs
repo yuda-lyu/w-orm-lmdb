@@ -198,7 +198,7 @@ describe('diaglog-run', function() {
             let { calls } = await capAsync(async() => {
                 let w = WOrm({ url, db: 'worm', cl: nextCl(), logDetail: true })
                 w.on('change', () => {
-                    throw `str ${ID} ${url}`
+                    throw `str ${ID} ${url}` // eslint-disable-line no-throw-literal
                 })
                 await w.insert({ id: 's1' })
                 await w.close()

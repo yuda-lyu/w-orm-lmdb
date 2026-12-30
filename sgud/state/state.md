@@ -2,16 +2,19 @@
 
 本檔只記現況,不寫過程(過程見 `sgud/exp/experience.md`);各功能之規則與盤點指令見 `sgud/rule/rulebook.md`.
 
-- 本輪(ka1773 與續輪 ka1773b,2026-12-28～29,晚於 1.0.129;w-orm-lowdb、w-orm-level、w-orm-lmdb 一致): 事件改經 wsemi `evEmit` 派發;批次內有不是一列之元素者整批拒絕;檢核與寫入皆不執行呼叫端之程式;他領域之 `Date`、`Map`、`ArrayBuffer` 等與本領域者結果相同.本套件另改 `useCache` 之快取於同行程內任何實例寫入該資料表後失效.統一規格已同步;ka1773b 於本套件只加測試,未改 `src`.皆見 `rulebook_evt.md` 與 README〈Breaking changes〉.
+- 本輪(or1923,2026-12-30～31,晚於 1.0.130;w-orm-lowdb、w-orm-lmdb、w-orm-level、w-orm-mongodb 一致): `src/hasRows.mjs`、`src/copyBytes.mjs`、`src/hideAccessors.mjs`、`src/chkStoreOpt.mjs` 四檔與其測試於四套件逐位元組相同(統一規格 T15);內建型別不看標籤,帶欄位者亦不是一列;不能讀取之位元組值整批拒絕;不是一列之元素不複製、不讀取;`opt` 為內建型別之物件者拒絕.本套件另改: `save` 合併寫入而列自有之 `toJSON` 回傳 `Blob` 者整批拒絕.統一規格增 T15〈共用檔〉,比對工具 `test/tools/cmpShared.mjs`.
+  - 驗證: `npm test` 為 **5669 passing / 210 pending / 0 failing**(2026-12-31 發布前另改: 實際存入之列是否為一列以 `isRow` 判定,`toJSON` 回傳帶自訂標籤之物件而保有 `id` 者照收;README 之 `Blob` 一句限縮為實際拒絕之情形);改前改後對拍 300 組、4,200 個操作 0 處不同;機械變異 共用檔 335 項殺 327(其餘 6 項等價、2 項為懸置),`copyRows.mjs` 與 `cloneRows.mjs` 26 項、`WOrmLmdb.mjs` 16 項全殺.
+  - 未涵蓋: 只於 Windows 執行;w-orm-postgresql、w-orm-reladb、w-orm-mdb 尚未套用共用檔.
+- 前輪(ka1773 與續輪 ka1773b,2026-12-28～29,晚於 1.0.129;w-orm-lowdb、w-orm-level、w-orm-lmdb 一致): 事件改經 wsemi `evEmit` 派發;批次內有不是一列之元素者整批拒絕;檢核與寫入皆不執行呼叫端之程式;他領域之 `Date`、`Map`、`ArrayBuffer` 等與本領域者結果相同.本套件另改 `useCache` 之快取於同行程內任何實例寫入該資料表後失效.統一規格已同步;ka1773b 於本套件只加測試,未改 `src`.皆見 `rulebook_evt.md` 與 README〈Breaking changes〉.
   - 驗證: `npm test` 為 **5508 passing / 210 pending / 0 failing**;改前改後對拍 500 組有效輸入(3,000 次操作)0 處不同;機械變異抽樣 60 項殺 54,補案後轉被殺 2,等價 4;三套件共用四檔 100 項殺 94,補案後轉被殺 3,等價 2,懸置 1.
   - 未涵蓋: 只於 Windows 實測(快取版次之鍵另於 Linux 單獨驗過);本輪未另派外審.
-- 前輪(lm1685,2026-12-28;排程第 1685、1693 項,晚於 1.0.128): `select` 讀取整表時分段(每段 200 列或 4 毫秒,擇先到者)並於各段之間讓出主執行緒,結果仍為同一時點;同一程序至多 4 個同時,超過者排隊;`close()` 等其結束(R-READ-01 規則 3～8).`delAll` 維持一次讀完(R-DELALL-01 規則 1).`src/cloneRows.mjs` 之位元組值複製改用 wsemi 之 `cloneData`.
+- 更早(lm1685,2026-12-28;排程第 1685、1693 項,晚於 1.0.128): `select` 讀取整表時分段(每段 200 列或 4 毫秒,擇先到者)並於各段之間讓出主執行緒,結果仍為同一時點;同一程序至多 4 個同時,超過者排隊;`close()` 等其結束(R-READ-01 規則 3～8).`delAll` 維持一次讀完(R-DELALL-01 規則 1).`src/cloneRows.mjs` 之位元組值複製改用 wsemi 之 `cloneData`.
   - 驗證: `npm test` 為 **5379 passing / 210 pending / 0 failing**(`unit-backup` 之保留裝置名一案因 `wsemi` 已逾 1.9.128 而執行,pending 較前輪少 1);`unit-segread`、`unit-bufcopy` 連跑 20 次、併發類 3 檔連跑 10 次、下游 w-serv-orm 全套連跑 10 次皆無失敗;改前改後對拍 5,670 組 0 處不同;機械變異 184 項殺 173,存活 11 項中 1 項補案後轉被殺、10 項為等價;手寫變異 17 項全殺.
   - 量測(41 次中位數): 20,000 列 × 2 KB 之最長佔用 34.6 → 1.7 毫秒;5,000 列以上之總時增加 0～22%.
   - 主控驗收與外審後(同日): 另以整批插入與刪除為原子寫入之獨立程式驗同一時點(75 輪、17,987 次查詢 0 不符);外審 7 項已處置,已分離之 `Buffer` 改為整批拒絕;全套重跑 5379 passing / 210 pending / 0 failing(w-package-tools 1.1.45).
   - 未涵蓋: 只於 Windows 實測.已知限制: `Map` 之物件鍵不複製.
-- 再前輪(oa1681b,2026-12-27;排程第 1681 項甲輪與其修正輪,w-orm-lmdb、w-orm-level、w-orm-lowdb 三套件一致): 決定儲存位置之設定(`opt` 本身、`opt.url`、`opt.db`、`opt.cl`)給了而無效者,及任一段以點結尾者,於建構時拋錯,不再改用預設位置;`save` 之 `option.autoInsert`、`option.merge` 讀取即拋錯者整批拒絕.皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.其餘四個 w-orm 套件尚未套用(乙輪).歷輪紀錄見 `state_rounds_20261224.md`.
-- 版號與依賴: `package.json` 為 1.0.129;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.129`.`dist/`、`docs/` 於發布時產製.
+- 更早(oa1681b,2026-12-27;排程第 1681 項甲輪與其修正輪,w-orm-lmdb、w-orm-level、w-orm-lowdb 三套件一致): 決定儲存位置之設定(`opt` 本身、`opt.url`、`opt.db`、`opt.cl`)給了而無效者,及任一段以點結尾者,於建構時拋錯,不再改用預設位置;`save` 之 `option.autoInsert`、`option.merge` 讀取即拋錯者整批拒絕.皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.其餘四個 w-orm 套件尚未套用(乙輪).歷輪紀錄見 `state_rounds_20261224.md`.
+- 版號與依賴: `package.json` 為 1.0.130;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.132`.`dist/`、`docs/` 於發布時產製.
 - 前次驗證(oa1681b,2026-12-27,晚於 1.0.127): `npm test` 為 **5323 passing / 211 pending / 0 failing**;名稱以點結尾之 30 案對改前 `src` 為紅;改前改後對拍 1,200 組有效設定(6,058 次操作,含使用端回呼之次數與次序)0 處不同;逐行改壞 18 項皆抓到.五個下游以改動後之 `src` 試跑全數通過.只於 Windows 實測;本輪無外審.
 - 前次驗證(2026-12-27,主控,第 1684、1687 項,晚於 1.0.126): lmd-1238: `npm test` 為 **4857 passing / 211 pending / 0 failing**;eslint 只有既有之 1 項.獨立驗收: `select` 12,000 組、`delAll` 1,200 組與自寫之判定 0 處不符.複製速度: 2 萬列 32 → 36 毫秒;含大型 `Buffer` 者大幅變快(20 列各 1 MB 為 6 毫秒,原 2 列即 313 毫秒).以改動後之 `src` 試跑五個下游(資料管線與四個知識套件)全數通過,失敗 0.逐行改壞 22 項,抓到 21 項,餘 1 項(列內 `id` 為繼承者)補案後亦抓到.本輪無外審.
 - 前次驗證(lm1625,2026-12-27,條件以字串限定主鍵者只讀取該些列,晚於 1.0.125): `npm test` 為 **4846 passing / 211 pending / 0 failing**;`unit-find-bypk`、`unit-crossprocess` 於 wsemi 1.9.128 為 114 passing.改前改後對拍: `select` 4,200 組、`delAll` 420 組 0 處不同(不含 README 所載之三項差異).變異與修前紅見帳本 R-PKFIND-01.外審 1 項(相異之兩主鍵編碼為同一鍵時重複回傳)已修並增 1 案;只於 Windows 實測.
@@ -32,8 +35,8 @@
 | 存入之列其鍵與列內 `id` 一對一: 長 64 以上且含 U+0001～U+0004 之主鍵、`toJSON` 不含原 `id` 者於寫入時拒絕 | 已套(2026-12-27,晚於 1.0.126) | R-ROWKEY-01 | `unit-find-bypk` |
 | 位元組值不與呼叫端、快取共用記憶體(含打包後之 `dist`) | 已套(2026-12-27,`Buffer` 於 `dist` 之部分晚於 1.0.126) | R-VIEWBYTES-01 規則 3(`rulebook_row.md`) | `unit-bufcopy`、`unit-rowfuncs` |
 | `change`、`error` 之每個監聽函數皆被呼叫;同步拋錯與 Promise 被拒者各輸出一次診斷,不影響操作 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-EVSEND-01 | `unit-eventsend`(工具 `test/tools/eventSendScenario.mjs`) |
-| `insert`、`insertBulk`、`save` 之批次內有不是一列之元素者整批拒絕;陣列只以 `Array.isArray` 判定 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-ROWSHAPE-01 | `unit-rowshape` |
-| 檢核與寫入皆不執行呼叫端之程式(遮蔽繼承之存取器);他領域之內建值與本領域者結果相同;緩衝區已分離者整批拒絕 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-OWNDATA-01 | `unit-copyrows`、`unit-wellformed`、`unit-interfere`(工具 `test/tools/randOps.mjs`) |
+| `insert`、`insertBulk`、`save` 之批次內有不是一列之元素者整批拒絕;陣列只以 `Array.isArray` 判定;內建型別(含 `Blob`、`URL` 等)帶欄位者亦不是一列,不是一列之元素原樣交回 `error` 事件 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-ROWSHAPE-01 | `unit-rowshape`、`unit-hasrows` |
+| 檢核與寫入皆不執行呼叫端之程式(遮蔽繼承之存取器);他領域之內建值與本領域者結果相同;不能讀取之位元組值(緩衝區已分離,或縮小至容不下該值)整批拒絕 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-OWNDATA-01 | `unit-copyrows`、`unit-copybytes`、`unit-hideaccessors`、`unit-wellformed`、`unit-interfere`(工具 `test/tools/randOps.mjs`) |
 | `useCache` 之快取於同行程內任何實例寫入該資料表後失效 | 已套(2026-12-28,晚於 1.0.129) | `rulebook_evt.md`: R-FILEKEY-01 | `unit-filekey` |
 | 讀取失敗不回報為「查無」 | 已套 | R-READ-02 | `unit-readerror` |
 | 主鍵超過 lmdb 鍵長上限之讀取側未命中 | 已套 | R-READ-03 | `unit-writeerror` |
@@ -44,7 +47,7 @@
 | `save(data, { merge: false })` 整筆覆寫;`save` 只比對、存入自有可列舉欄位;`merge`、`autoInsert` 皆只有嚴格 `false` 生效,讀取即拋錯者整批拒絕 | 已套 | R-SAVE-01 | `unit-save-merge`、`unit-pk-own`、`unit-readable` |
 | 輸入之列(w-orm 系列一致): 同一物件於一批出現多次者各自補主鍵、值為 `undefined` 之欄視為未給而不存入、`[{}]` 為一列、無數據時仍檢核選項、同批同主鍵以最後一筆為準 | 已套(2026-12-26,晚於 1.0.123) | R-ROWUNIT-01、R-UNDEF-01、R-EMPTYROW-01、R-EMPTYOPT-01、R-SAMEPK-01(`rulebook_row.md`) | `unit-rowinput`、`unit-rowfuncs`、`unit-save-merge` |
 | `save` 預設為有給之欄整個取代、未給之欄保留,不往內合併;型別陣列、`DataView`、`ArrayBuffer`、`SharedArrayBuffer` 以位元組存入、讀回為 `Buffer`;`Blob` 整批拒絕 | 已套(2026-12-26;整個取代、`SharedArrayBuffer`、`Blob` 晚於 1.0.124,餘晚於 1.0.123) | R-MERGETYPE-01、R-VIEWBYTES-01(`rulebook_row.md`) | `unit-savetype` |
-| 決定儲存位置之設定(`opt`、`opt.url`、`opt.db`、`opt.cl`)給了而無效者建構時拋錯,不改用預設;未給(`undefined`、`null`)者取預設;任一段以點結尾者拒絕 | 已套(2026-12-27,晚於 1.0.127) | R-STOREOPT-01 | `unit-storeopt`(工具 `test/tools/storeOptCases.mjs`) |
+| 決定儲存位置之設定(`opt`、`opt.url`、`opt.db`、`opt.cl`)給了而無效者建構時拋錯,不改用預設;未給(`undefined`、`null`)者取預設;任一段以點結尾者拒絕 | 已套(2026-12-27,晚於 1.0.127) | R-STOREOPT-01 | `unit-storeopt`、`unit-chkstoreopt`(工具 `test/tools/storeOptCases.mjs`) |
 | 字串良構(主鍵、資料、`opt`) | 已套 | R-ORMSTR-01 | `unit-wellformed` |
 | 一致性備份 `backup(fpTar, { compact })` | 已套(目標內外判定用 wsemi `fsRealPath`(含目標尚不存在之連結)與 `isPathInside`;指回本機之 UNC 寫法解不開,使用限制;2026-12-17 起移入 `data.mdb`、移除暫存夾經 wsemi `fsRenameFileSafe`、`fsDeleteFolderSafe` 與 `chkFsResult`,失敗為固定詞彙、移入前他處建立之 `data.mdb` 不被覆寫〔wsemi 檢查與改名之間之極小空窗除外,見 R-BACKUP-01 已知限制 ⑥〕) | R-BACKUP-01、R-PATHIN-01 | `unit-backup` 68 案(子程序工具 `test/tools/*`;2026-12-17 lm1207b: 內外判定改單次 `isPathInside(…, { includeSelf: true })`,增 5 案: 目標帶 `\\?\` 前綴之同一路徑/子項/上層〔Windows 專屬,注入實體路徑解開失敗〕、`fpTar` 空字串或含 NUL 於判定前被擋、儲存位址含 NUL 建構即拋) |
 | 錯誤訊息一律為字串、取訊息永不拋錯: `getErrMsg` 薄包裝 wsemi `getErrorMessage`(無原型物件、`message` 非字串或存取器拋錯、已撤銷之 Proxy 等外來拋出值,`'error'` 事件恰一次、原錯誤保留〔已撤銷之 Proxy 於整批性讀取站點為 `diag.err` 交出之遮罩後 `Error`,訊息 `***`〕;取不到任何訊息者〔`new Error('')`、`null`、`undefined`、空字串、`{ message: '' }`、自身與 `errors` 各項皆無訊息之 `AggregateError` 等〕一律為 `unknown error`〔lm1207b 起,不再沿用 `String(err)`〕且不經 `diag.mask`;外層訊息為空(或無 `message`)而帶 `cause` 者,`Error` 與非 `Error` 物件皆取 `cause` 之訊息) | 已套(2026-12-17,lm1207;同日 lm1207b 改一律 `unknown error` 並使該詞彙不經遮罩) | R-ERRMSG-01(規則 1、2、5、6) | `unit-errmsg`(244 案 = 逐站點逐拋出值 26 × 8 = 208 + 固定詞彙不經遮罩之原始碼變體組 36;`unit-readable` 之 `isestr` 計數 7 改 6) |
@@ -77,8 +80,8 @@
 - 使用限制(R-DELALL-01 已知限制 ①~③): `delAll` 呼叫後他人才新增或才改為符合條件之列不保證刪除;多個程序同時寫入者不保證;他方寫入而值為 `undefined` 之列於有條件時不刪.
 - 已解(2026-12-27,第 69 項,比較器): `save` 改以存入後讀回之內容比對(`isDeepStrictEqual`),`Map` 之鍵值互換與內層陣列之次序計為變更,自有鍵 `__wrapped__` 不再拋錯(R-SAMESTORED-01).
 - 已解(2026-12-28,第 104 項): 繼承之存取器一律不讀取,檢核所見即寫入之值(R-OWNDATA-01).
-- 待裁示(R-READABLE-01 已知限制 ③⑥⑧): 已關閉之實例之巢狀不可讀值不探.
+- 維持(主控 2026-12-31;R-READABLE-01 已知限制 ③⑥⑧): 已關閉之實例之巢狀不可讀值不探,於入口即以已關閉拒絕.
 - 其餘功能之已知限制見各條目(R-READ-02: 非關閉之環境層錯誤於 save/del 降為逐筆 `ok:0`;R-BACKUP-01 已知限制 ①–⑥;R-ORMSTR-01 已知限制 ①–⑤).
 - 已解(2026-11-18,第 387 項): `unit-backup` 同程序案原以寫入端總批數門檻 `nBatch > 10` 判定,成因為門檻比的是寫入提交速度與約 10ms 備份長短之相對快慢(正確實作閒置時僅得 11,裕度 1 批),非產品阻擋寫入;已改事件同步之見證判準(R-BACKUP-01 規則 9、已知限制 ⑦).
 - 已解(2026-11-18,主控裁示,R-BACKUP-01 已知限制 ⑧): 無間歇之持續寫入下備份大型資料庫偶有停住逾百秒(lmdb-js 層,裸 `db.backup` 同樣重現);採註明使用限制——已於 README 備份說明與 `src/WOrmLmdb.mjs` `backup` 之 JSDoc 註明,**不加逾時/停滯選項**(見 `sgud/feedback/feedback.md`).另跨程序案與 `test/tools/batchWriter.mjs` 之「約 80MB」註解已更正為實測值(`compression: true` 下約 6MB,未改填充行為).
-- 待裁示(主控,細節見報告〈待裁示〉): ① Q3 後 `url` 內之網址帳密形式(`http://user:pw@host/x`)於建構錯誤不再被遮(路徑正規化成 `http:\user:pw@host\x`)——是否接受(本套件 `url` 為資料夾,無帳密欄位),或另宣告 `values`/`urls`;② 下游影響: 依賴本套件(`^1.0.45`)之 w-web-task、w-web-sso、w-web-perm、w-web-api、w-knowledge-extract、w-data-pipeline,經 Grep(各 `server`/`src` 之 `.mjs`)未見直接傳入本套件之 `logDetail`/`funLog` 或讀 `errCode`(其診斷經 w-serv-orm 之 funLog);建構錯誤 `err.path` 由 `'***'` 改為完整路徑、對外錯誤值不再遮路徑,為可見行為變化;③ `package-lock.json` 為 `npm i` 副作用(`resolved` 欄移除、頂層 version 跟到 1.0.46),是否採用由主控決定;④ quiet-run 回報 `web-tests` 槽有殘留鎖(owner=w-serv-webdata,pid 已不存在),未處理.
+- 接受現況(主控 2026-12-31;②～④ 為當時之說明,已無待辦): ① `url` 為資料夾,沒有帳密欄位,故 `url` 內之網址帳密形式(`http://user:pw@host/x`)於建構錯誤不遮(路徑正規化成 `http:\user:pw@host\x`);② 下游影響: 依賴本套件(`^1.0.45`)之 w-web-task、w-web-sso、w-web-perm、w-web-api、w-knowledge-extract、w-data-pipeline,經 Grep(各 `server`/`src` 之 `.mjs`)未見直接傳入本套件之 `logDetail`/`funLog` 或讀 `errCode`(其診斷經 w-serv-orm 之 funLog);建構錯誤 `err.path` 由 `'***'` 改為完整路徑、對外錯誤值不再遮路徑,為可見行為變化;③ `package-lock.json` 為 `npm i` 副作用(`resolved` 欄移除、頂層 version 跟到 1.0.46),是否採用由主控決定;④ quiet-run 回報 `web-tests` 槽有殘留鎖(owner=w-serv-webdata,pid 已不存在),未處理.

@@ -126,7 +126,7 @@ let getVer = (storage) => {
  * 建構為同步throw，insert、insertBulk、save、del、selectByPk與backup為error事件恰一次後reject(入口階段拒絕之error事件，其data為null，不把不可讀之值交給訂閱函數)，不寫入、不重設快取；
  * 可讀而型別不符者行為不變(輸入無效之通道：insert與insertBulk回{n:0,nInserted:0,ok:1}、returnList為true時insert回[]、save與del回[]、selectByPk回null、opt.useCache與opt.autoGenPk及非布林之option成員依預設；opt本身與opt.url、opt.db、opt.cl則拒絕，見上述決定儲存位置之設定)。
  * 存取器拋錯(容器可讀而其成員為拋錯之getter，chkReadable不呼叫存取器，於讀取處捕捉)同樣轉固定詞彙(invalid opt.<名>、invalid option.<鍵>: must be a readable value)而走原通道，不轉出存取器拋出之文字；
- * 資料複製階段拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器，與緩衝區已分離之位元組值)同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
+ * 資料複製階段拋錯之巢狀不可讀值(資料內之id、列之成員、陣列元素、二進位欄位等為已撤銷之Proxy或拋錯之存取器，與內容不能讀取之位元組值(緩衝區已分離，或縮小至容不下該值))同樣轉invalid data: must be a readable value，走與頂層不可讀相同之通道(error事件恰一次且data為null後reject，不寫入、不重設快取)，不分辨頂層與巢狀；
  * 複製處之拋錯不分辨原因：可讀而無法複製者與過深之巢狀(引擎之堆疊溢位)亦同轉invalid data: must be a readable value，走同一通道，不轉出引擎之錯誤文字。已關閉之實例收到資料容器不可讀之呼叫，error事件之data亦為null(可讀者仍為輸入數據)。
  *
  * 輸入之列與未給之欄(w-orm系列規則):
@@ -135,9 +135,9 @@ let getVer = (storage) => {
  * 3. [{}]為一列沒有主鍵之資料：insert、insertBulk、save補id後寫入(autoGenPk為false者整批reject)，del該筆ok為0；[]、{}、[null]等無數據者回空結果，惟insert與save之option不可讀者仍整批reject；
  * 4. save同批內id相同者依輸入次序套用，以最後一筆為準；
  * 5. save更新既有之列時，有給之欄以新值整個取代，不分純量、陣列、物件，不往內合併；只要改物件欄之部分鍵者，先讀出再整欄寫回；存入後之內容與庫內相同者不寫入，nModified為0；option.merge為false者整筆覆寫；
- * 6. 型別陣列、DataView、ArrayBuffer與SharedArrayBuffer以位元組存入，讀回為Buffer(不論深度)；含Blob(含File)者，insert、insertBulk、save皆整批reject而不寫入任何一筆(can not <入口> by data[k] which contains a Blob)；
+ * 6. 型別陣列、DataView、ArrayBuffer與SharedArrayBuffer以位元組存入，讀回為Buffer(不論深度)；含Blob(含File)者，或save之列自有之toJSON函數回傳含Blob者，insert、insertBulk、save皆整批reject而不寫入任何一筆(can not <入口> by data[k] which contains a Blob)；
  * 7. 是否為陣列只看Array.isArray；帶自訂型別標籤(Symbol.toStringTag)而有欄位之物件為一列，只存入其自有欄位；
- * 8. insert、insertBulk、save之整批中有不是物件之元素(null、數字、字串、陣列、函數、Date與Map等內建型別)者，先於任何讀取與寫入整批reject，訊息為invalid data[<索引>]: must be an object，不隨autoGenPk改變；del之此類元素為該筆ok為0；
+ * 8. insert、insertBulk、save之整批中有不是物件之元素(null、數字、字串、陣列、函數，及Date、Map、Blob、URL等內建型別與其子類別之實例，不論有無欄位)者，先於任何讀取與寫入整批reject，訊息為invalid data[<索引>]: must be an object，不隨autoGenPk改變；del之此類元素為該筆ok為0；
  * 9. 只存入自有可列舉之欄位，繼承而來之存取器不讀取；複本(含error與change事件之data)上，繼承之可列舉存取器與名為id、toJSON之存取器讀得undefined或其上層之資料屬性。
  *
  * 一致性備份(w-orm-lmdb專屬擴充，系列其他後端無對應函數): backup(fpTar, { compact })以LMDB環境複製產生某一提交點之完整快照，服務運行中(本程序或另一程序寫入)亦一致，詳見backup之說明與README。
@@ -802,7 +802,7 @@ function WOrmLmdb(opt = {}) {
     //chkRowId, row為第k筆實際寫入之列(見toStored), 其id與主鍵不同(含沒有自有之id)者拋錯, 否則回傳row(R-ROWKEY-01): 不同者存入後不能以列內之id查得,
     //來源為toJSON所回傳者: insert與insertBulk之類別實例, 與三個寫入函數之自有toJSON函數且自有constructor欄之物件
     let chkRowId = (row, id, fnName, k) => {
-        if (!isobj(row) || !isOwnPk(row) || row.id !== id) {
+        if (!isRow(row) || !isOwnPk(row) || row.id !== id) {
             throw mkErr(`can not ${fnName} by data[${k}] whose toJSON does not keep the id`)
         }
         return row
@@ -814,11 +814,16 @@ function WOrmLmdb(opt = {}) {
     }
 
     //procBlob, 供save於任何寫入之前檢查各筆不含Blob, 任一筆含之即拋出為整批性錯誤; 只取自有可列舉欄位, 同其後實際寫入者
+    //合併寫入(isOverwrite為false)而有自有toJSON函數者, 另檢其輸出: 既有之列有自有之constructor欄者, 合併後即存入該輸出, 而此時尚未讀取既有之列, 故不論有無皆檢
     //其餘之拋錯(如toJSON拋錯)不在此回報, 由該筆之寫入以既有通道回報(該筆ok為0)
-    let procBlob = (data, fnName) => {
+    let procBlob = (data, fnName, isOverwrite) => {
         each(data, function(v, k) {
             try {
-                toStored({ ...v })
+                let vo = { ...v }
+                toStored(vo)
+                if (!isOverwrite && typeof vo.toJSON === 'function') {
+                    toStored(vo.toJSON())
+                }
             }
             catch (err) {
                 if (err === errBlob) {
@@ -1365,7 +1370,7 @@ function WOrmLmdb(opt = {}) {
             data = procPk(data, 'save')
 
             //check Blob, 任一筆含Blob者整批reject, 須於任何寫入之前完成
-            procBlob(data, 'save')
+            procBlob(data, 'save', isOverwrite)
 
             //msgs, 各筆主鍵(併入NUL)與資料之良構檢核結果(合格者為null), 於任何讀取與寫入之前完成, 只用上方cloneDeep之複本;
             //save為逐筆函數, 不合格者僅該筆失敗(ok為0並附err), 同批其他筆照常處理

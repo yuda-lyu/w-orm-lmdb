@@ -6,7 +6,7 @@ import WOrm from '../src/WOrmLmdb.mjs'
 import { genRevoked, genTagThrow, genOwnKeysThrow, secrets } from './tools/hostile.mjs'
 
 
-//主鍵(id)之「未帶」與「給了而不合格」之判定, 規則見sgud/rule/rulebook.md R-PKGIVEN-01(排程第557項規則一)
+//主鍵(id)之「未帶」與「給了而不合格」之判定, 規則見sgud/rule/rulebook_pk.md R-PKGIVEN-01(排程第557項規則一)
 //規格(主控裁示; wsemi 1.9.69起判斷函數不收String包裝物件, 原procPk以isestr判定未帶而把非字串之主鍵靜默換成新主鍵):
 //  S1 只有undefined、null與空字串(含鍵不存在)視為未帶主鍵: autoGenPk為true自動產生, 為false依既有整批性錯誤(can not <fn> by data[k] without valid id when autoGenPk is false)
 //  S2 給了而非字串(數字、布林、物件、陣列、String包裝物件、Symbol、BigInt、函數、Date、讀取即拋錯之物件等)一律拒絕invalid id: not a string at [data[k].id], 不回顯值, 不得靜默換成新主鍵

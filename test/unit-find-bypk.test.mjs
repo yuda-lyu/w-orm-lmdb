@@ -539,6 +539,35 @@ describe('find-bypk', function() {
             }
         }
 
+        //帶自訂標籤之物件為一列(統一規格T15), 不因標籤而當成沒有保有id
+        for (let fn of ['insert', 'insertBulk', 'save']) {
+            it(`[修前紅] ${fn}: a toJSON result with a type tag of its own is a row, stored by its own fields`, async function() {
+                class Tag {
+                    get [Symbol.toStringTag]() {
+                        return 'Tag'
+                    }
+                }
+                let mkTag = (r) => Object.assign(new Tag(), r)
+                for (let mkRow of fn === 'save' ? [mkOwn] : [mkInst, mkOwn]) {
+                    for (let r of [mkTag({ id: 'a', v: 2 }), { id: 'a', v: 2, [Symbol.toStringTag]: 'Tag' }]) {
+                        let wo = mk(newCl())
+                        await wo[fn](mkRow(r))
+                        assert.deepEqual(await wo.select(), [{ id: 'a', v: 2 }])
+                        assert.deepEqual(await wo.selectByPk('a'), { id: 'a', v: 2 })
+                    }
+                    let wo = mk(newCl())
+                    let msg = `can not ${fn} by data[0] whose toJSON does not keep the id`
+                    if (fn === 'save') {
+                        assert.equal((await wo.save(mkRow(mkTag({ id: 'other', v: 2 }))))[0].err, msg)
+                    }
+                    else {
+                        await assert.rejects(wo[fn](mkRow(mkTag({ id: 'other', v: 2 }))), (e) => e.message === msg)
+                    }
+                    assert.deepEqual(await wo.select(), [])
+                }
+            })
+        }
+
         it('save of an existing row: a toJSON that does not keep the id leaves the row unchanged', async function() {
             for (let opt of [{}, { merge: false }]) {
                 let wo = mk(newCl())

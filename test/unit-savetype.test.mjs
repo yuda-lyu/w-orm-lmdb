@@ -607,6 +607,54 @@ describe('unit-savetype', function() {
             assert.deepEqual(await c.raw(), [{ id: 'a', f: { size: 3 } }, { id: 'b', f: { size: 3 }, g: 1 }, { id: 'c', f: { size: 3 } }])
         })
 
+        it('save: an own toJSON function that returns a Blob rejects the whole batch, whether or not the stored row has a field named constructor; nothing is written', async function() {
+            for (let cur of [null, { id: 'a', keep: 1 }, { id: 'a', constructor: 'x', keep: 1 }]) {
+                for (let own of [{}, { constructor: 'z' }]) {
+                    for (let out of [() => new Blob(['x']), () => ({ id: 'a', f: [new Blob(['x'])] })]) {
+                        let c = mk()
+                        if (cur !== null) {
+                            await c.wo.insert(cur)
+                        }
+                        c.evs.length = 0
+                        let msg = 'can not save by data[1] which contains a Blob'
+                        await assert.rejects(c.wo.save([{ id: 'b', v: 1 }, { id: 'a', ...own, toJSON: out }]), { message: msg })
+                        assert.deepEqual(c.evs.map((v) => [v[0], v[1], v[3]]), [['error', 'save', msg]])
+                        assert.deepEqual(await c.raw(), cur === null ? [] : [cur])
+                    }
+                }
+            }
+        })
+
+        it('control: save with merge false of a row without a field named constructor does not use its own toJSON function; one that throws fails alone', async function() {
+            let c = mk()
+            await c.wo.insert({ id: 'a', constructor: 'x', keep: 1 })
+            let n = 0
+            let toJSON = () => {
+                n++
+                return new Blob(['x'])
+            }
+            assert.deepEqual((await c.wo.save([{ id: 'b', v: 1 }, { id: 'a', v: 2, toJSON }], { merge: false })).map((v) => v.ok), [1, 1])
+            assert.deepEqual([n, JSON.stringify(await c.raw())], [0, '[{"id":"a","v":2},{"id":"b","v":1}]'])
+
+            c = mk()
+            await c.wo.insert({ id: 'c', constructor: 'x' })
+            let boom = () => {
+                throw new Error('J')
+            }
+            let rs = await c.wo.save([{ id: 'b', v: 3 }, { id: 'c', toJSON: boom }])
+            assert.deepEqual(rs.map((v) => [v.ok, v.err]), [[1, undefined], [0, 'J']])
+        })
+
+        it('save: rows of the same id in one batch each have their own result; a later row does not hide that an earlier one could not be encoded', async function() {
+            let c = mk()
+            let boom = () => {
+                throw new Error('J')
+            }
+            let rs = await c.wo.save([{ id: 'a', constructor: 'x', toJSON: boom }, { id: 'a', toJSON: 1, v: 2 }])
+            assert.deepEqual(rs.map((v) => [v.ok, v.nInserted, v.err]), [[0, 0, 'J'], [1, 1, undefined]])
+            assert.deepEqual(await c.raw(), [{ id: 'a', toJSON: 1, v: 2 }])
+        })
+
         it('save: a row that can not be encoded for another reason still fails alone', async function() {
             let c = mk()
             //Bad, 一般物件之toJSON不被編碼器呼叫, 故以類別實例拋錯

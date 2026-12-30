@@ -106,6 +106,28 @@ let r = await wo.backup('./backup/users', { compact: true })
 - **Limitation: network-share paths**: a UNC path that points back to this machine, such as `\\localhost\C$\...`, is not resolved to the local folder. A target given that way is not recognised as being inside the table folder, and the backup is written there. Pass a local path.
 - **Backing up from another process** (for example a backup service): construct a `WOrmLmdb` with the same `url`, `db` and `cl` in that process and call `backup`; reading from any number of processes is safe. Constructing an instance for a table that does not exist creates an empty one, so only back up existing tables.
 
+### Breaking changes (破壞性變更: built-in values that carry fields, and bytes that cannot be read)
+
+Applies to the release after 1.0.130, in every `w-orm-*` package. There is no transition period and no option for the old behavior.
+
+- **A built-in value is not a row, also when fields were added to it**
+    - Before: the added fields of a `Blob`, `File`, `URL`, `Headers`, `AbortSignal` and so on were stored as one row. So were those of an object whose prototype comes from a built-in class, such as `Object.create(Map.prototype)` or an instance of an error class that is written as a function.
+    - Now: in an array such an element rejects `insert`, `insertBulk` and `save` with `invalid data[<k>]: must be an object`. On its own it counts as no data. `del` does not delete a row for it. The `arguments` object in an array is refused too.
+    - Not affected: classes of your own, also those that extend `EventTarget`.
+    - What to do: give the fields as a plain object, for example `insert({ ...v })`.
+- **Bytes whose `ArrayBuffer` was resized below them reject the whole call**
+    - Before: an empty value was stored.
+    - Now: the call rejects with `invalid data: must be a readable value`.
+    - What to do: copy the bytes before you shrink the buffer.
+- **`save` also looks for a `Blob` in what a `toJSON` function of the row returns**
+    - Before: whether it was refused depended on the stored row.
+    - Now: the whole call rejects with `can not save by data[<k>] which contains a Blob`. This concerns rows that have `toJSON` as a field of their own, not methods of a class.
+    - What to do: return the bytes, `Buffer.from(await blob.arrayBuffer())`, read before the call.
+- **A built-in value is not accepted as `opt`**
+    - Before: the fields of a `Blob`, `File` or `DOMException` were read as options.
+    - Now: the constructor throws `invalid opt: must be an object`.
+    - What to do: give a plain object.
+
 ### Breaking changes (破壞性變更: elements that are not objects, accessors on the prototype and event listeners)
 
 Applies to the release after 1.0.129. There is no transition period and no option for the old behavior.
@@ -557,10 +579,10 @@ These rules apply to `insert`, `insertBulk`, `save` and `del`, and are the same 
 | A field whose value is `undefined` | Not given. A new row is stored without the key. For an existing row `save` keeps the stored value and does not count the field as a change; with `merge: false` the field is removed, like any other field that the row does not have. Give `null` to clear a field |
 | A key inside a nested object whose value is `undefined` | Not stored, at any depth. The object that `save` gives replaces the stored field as a whole, so a stored nested key of the same name is not kept |
 | `undefined`, or a hole, in an array | The position is kept and stored as `null`, also when `save` updates a stored array: the element that was stored at that index is not kept |
-| An array that holds something that is not an object, such as `[{ id: 'a' }, null]` or `[5]` (a number, a string, an array, a function, a `Date`, a `Map` and so on) | `insert`, `insertBulk` and `save` reject the whole call with `invalid data[<k>]: must be an object`, whatever `autoGenPk` is. One `error` event is emitted and nothing is written. `del` gives `ok: 0` for that element |
+| An array that holds something that is not an object, such as `[{ id: 'a' }, null]` or `[5]` (a number, a string, an array, a function, or a built-in value such as a `Date`, a `Map`, a `Blob` or a `URL`, with or without fields added to it) | `insert`, `insertBulk` and `save` reject the whole call with `invalid data[<k>]: must be an object`, whatever `autoGenPk` is. One `error` event is emitted and nothing is written. `del` gives `ok: 0` for that element |
 | An object with a custom `Symbol.toStringTag` | One row if it has own enumerable fields, and these are stored. Whether `data` is an array depends only on `Array.isArray` |
 | `[{}]`: the only element is an object without enumerable fields | One row without a primary key. `insert`, `insertBulk` and `save` write it with a generated `id` (with `autoGenPk: false` the whole call rejects); `del` gives `ok: 0` for it |
-| No data: `[]`, `{}`, `[null]`, `['']`, `[NaN]`, `[[]]`, and anything that is neither an object nor an array | Nothing is written and no event is emitted. `insert` and `insertBulk` resolve `{ n: 0, nInserted: 0, ok: 1 }` (`insert` with `returnList: true` resolves `[]`), `save` and `del` resolve `[]`. An `option` of `insert` or `save` that throws when it is read still rejects the call |
+| No data: `[]`, `{}`, `[null]`, `['']`, `[NaN]`, `[[]]`, anything that is neither an object nor an array, and a built-in value (`Date`, `Map`, `Blob` and so on) on its own | Nothing is written and no event is emitted. `insert` and `insertBulk` resolve `{ n: 0, nInserted: 0, ok: 1 }` (`insert` with `returnList: true` resolves `[]`), `save` and `del` resolve `[]`. An `option` of `insert` or `save` that throws when it is read still rejects the call |
 | Rows with the same `id` in one call of `save` | Applied in the order given, so the last one wins. A field that a later row does not give keeps what the earlier row wrote |
 
 An entry of a `Map` whose value is `undefined` is not stored either, and an `undefined` value of a `Set` is stored as `null`. The `change` event is emitted when the whole call has succeeded, also when it changed no row (see `res` for the counts). Its `data` is a copy of the input, so a key whose value is `undefined` is still there, and its `res` is a copy of the result. An object of a class with a `toJSON` method is stored as what that method returns; an `undefined` inside that result is not removed. A field whose value is a function is stored as a key whose value is `undefined`.
@@ -576,14 +598,14 @@ An entry of a `Map` whose value is `undefined` is not stored either, and an `und
 | `ArrayBuffer`, `SharedArrayBuffer` | `Buffer` | yes | `0` |
 | `Blob`, `File` | not stored: the whole call rejects | | |
 
-A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). A value whose memory has been transferred away (detached) rejects the whole call. To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
+A typed array or a `DataView` that covers only a part of its memory is stored as that part. A typed array on a `SharedArrayBuffer` is stored as its bytes too. The bytes are in the byte order of the machine that wrote them (little-endian on x86 and ARM). A value whose memory can no longer be read (transferred away, or resized below the value) rejects the whole call. To get the typed array back, copy the bytes first, because a `Buffer` may start at an address that the typed array does not accept:
 
 ```alias
 let row = await wo.selectByPk('id1')
 let values = new Float64Array(new Uint8Array(row.values).buffer)
 ```
 
-The content of a `Blob` can only be read asynchronously, so a row that holds one at any depth rejects the whole call with `can not <insert|insertBulk|save> by data[<k>] which contains a Blob`, and nothing is written. Store its bytes instead: `Buffer.from(await blob.arrayBuffer())`.
+The content of a `Blob` can only be read asynchronously, so a row that holds one at any depth, or that is stored as the result of its `toJSON` and that result holds one, rejects the whole call with `can not <insert|insertBulk|save> by data[<k>] which contains a Blob`, and nothing is written. `save` also refuses a row whose own `toJSON` function returns one, unless `merge` is `false`. Store its bytes instead: `Buffer.from(await blob.arrayBuffer())`.
 
 These other values do not read back as they were given:
 
@@ -607,7 +629,7 @@ A `BigInt` outside 64 bits and a `Symbol` are refused.
 | Given | Result |
 |---|---|
 | `opt` is `undefined` or `null` | every default is used |
-| `opt` is not an object (a string, a number, a function, an array, a `Map`, a `Date`) | throws `invalid opt: must be an object` |
+| `opt` is not an object (a string, a number, a function, an array, or a built-in value such as a `Map`, a `Date` or a `Blob`) | throws `invalid opt: must be an object` |
 | `url`, `db` or `cl` is `undefined` or `null` | the default: `./_db`, `worm`, `test` |
 | `url`, `db` or `cl` is not a string, or is an empty string | throws `invalid opt.<name>: must be a non-empty string` |
 | `url`, `db` or `cl` contains a lone surrogate | throws `invalid opt.<name>: string contains lone surrogate` |

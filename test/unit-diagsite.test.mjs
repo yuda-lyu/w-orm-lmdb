@@ -47,7 +47,7 @@ describe('diagsite', function() {
 
         it('R-DIAG-01-9 src內無自寫之診斷或遮罩模組(getDiag.mjs已刪), 診斷與遮罩一律用wsemi之共用函數', function() {
             let files = fs.readdirSync(dirSrc).sort()
-            assert.deepStrictEqual(files, ['WOrmLmdb.mjs', 'chkStoreOpt.mjs', 'cloneRows.mjs', 'copyRows.mjs', 'dropUndefined.mjs', 'hasRows.mjs', 'reqMingo.js', 'segGate.mjs', 'viewsToBytes.mjs'])
+            assert.deepStrictEqual(files, ['WOrmLmdb.mjs', 'chkStoreOpt.mjs', 'cloneRows.mjs', 'copyBytes.mjs', 'copyRows.mjs', 'dropUndefined.mjs', 'hasRows.mjs', 'hideAccessors.mjs', 'reqMingo.js', 'segGate.mjs', 'viewsToBytes.mjs'])
             assert.ok(text.includes('import getDiag from \'wsemi/src/getDiag.mjs\''))
             assert.ok(text.includes('import getDiagSecrets from \'wsemi/src/getDiagSecrets.mjs\''))
             assert.ok(!/getDiag\.mjs'/.test(text.replace(/wsemi\/src\/getDiag\.mjs'/g, '')), '不得匯入本地之getDiag.mjs')
