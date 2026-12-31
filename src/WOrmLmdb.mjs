@@ -286,6 +286,15 @@ function WOrmLmdb(opt = {}) {
     //ver, 資料表之資料夾於開啟後必已存在
     ver = getVer(storage)
 
+    //realOf, 取路徑之實際位置(wsemi之fsRealPath, 經fs.realpathSync.native解開符號連結、連接點、指向磁碟區路徑之連接點、subst磁碟、8.3短名、\\?\前綴):
+    //尚未存在之各層原樣接回; 懸空連結(目標尚不存在)依其目標續解, 因寫入會落在其目標處; 指回本機之UNC路徑解不開(使用限制); 取不到(null)則用原路徑
+    let realOf = (p) => {
+        return fsRealPath(p) ?? path.resolve(p)
+    }
+
+    //storageReal, 資料表資料夾之實際位置, 供backup判定目標之內外; 於建構當下取得, 相對之位置不隨其後工作目錄之改變而指到他處
+    let storageReal = realOf(storage)
+
     //ee
     let ee = evem()
 
@@ -821,7 +830,7 @@ function WOrmLmdb(opt = {}) {
             try {
                 let vo = { ...v }
                 toStored(vo)
-                if (!isOverwrite && typeof vo.toJSON === 'function') {
+                if (!isOverwrite && vo.constructor === Object && typeof vo.toJSON === 'function') { //自有constructor欄者, toStored已取其輸出
                     toStored(vo.toJSON())
                 }
             }
@@ -862,19 +871,20 @@ function WOrmLmdb(opt = {}) {
         })
     }
 
-    //toRead, 列存入後讀回之內容; encode回傳者為編碼器重複使用之緩衝區, 複製後才解碼
-    let toRead = (v) => {
-        return client.encoder.decode(Buffer.from(client.encoder.encode(toStored(v))))
+    //toRead, row(見toStored)存入後讀回之內容; encode回傳者為編碼器重複使用之緩衝區, 複製後才解碼
+    let toRead = (row) => {
+        return client.encoder.decode(Buffer.from(client.encoder.encode(row)))
     }
 
     //isSameStored, 兩列存入後之內容是否相同(R-SAMESTORED-01): 兩者相同即止, 否則以待寫入者存入後讀回之內容比對,
     //編碼器會改變之值(Set、RegExp、類別實例、負零、型別陣列等)同值再存才不計為變更;
     //兩側皆再經toStored去除值為undefined之欄: 舊版所寫入之列可含之, 此等列於其他內容相同時不改寫, 於下一次實際寫入時去除;
     //不用lodash之isEqual: 其不分Map之鍵值互換與Map內陣列之次序, 且遇自有鍵__wrapped__拋錯;
-    //讀取拋錯或不能編碼者視為不同, 由其後之寫入以既有通道回報
-    let isSameStored = (vm, vv) => {
+    //讀取拋錯或不能編碼者視為不同, 由其後之寫入以既有通道回報;
+    //row為vm實際寫入之列, 其後即寫入者須給, 令比對者即寫入者: toJSON每次之輸出可不同(R-ROWKEY-01)
+    let isSameStored = (vm, vv, row = null) => {
         try {
-            return isDeepStrictEqual(vm, vv) || isDeepStrictEqual(toStored(toRead(vm)), toStored(vv))
+            return isDeepStrictEqual(vm, vv) || isDeepStrictEqual(toStored(toRead(row ?? toStored(vm))), toStored(vv))
         }
         catch (err) {
             return false
@@ -1412,9 +1422,10 @@ function WOrmLmdb(opt = {}) {
                     //前提為預讀所見不早於本次呼叫開始, 由getValue之讀前重設保證(含同一程序之其他實例與其他程序已提交者);
                     //若沿用呼叫前之快照, [預讀當下]將早於呼叫本身, 呼叫端於呼叫前已知之較新寫入會被略過而遺失
                     //註: 預讀僅用於判斷是否略過寫入, 不用於決定寫入內容, 寫入內容一律由交易內讀到之現值決定
+                    //註: 列自有toJSON函數者不走快速路徑, 免得多執行一次使用端之函數(R-ROWKEY-01)
                     let vp
                     try {
-                        vp = await getValue(v.id, 'save')
+                        vp = typeof vo.toJSON === 'function' ? undefined : await getValue(v.id, 'save')
                     }
                     catch (err) {
                         //已關閉者往外拋; 其餘錯誤放棄快速路徑而續走寫交易, 結果由交易內之讀取決定,
@@ -1461,14 +1472,16 @@ function WOrmLmdb(opt = {}) {
 
                             //判定基準為[寫入後之列與現值相同], 而非[待寫入物件與現值全等],
                             //令nModified忠實反映資料庫端是否真的寫入, 僅給部份欄位且值皆相同者不應回報已修改
-                            if (isSameStored(vm, vv)) {
+                            //row, 實際寫入之列, 比對與寫入用同一份(R-ROWKEY-01)
+                            let row = toStored(vm)
+                            if (isSameStored(vm, vv, row)) {
                                 //寫入後與現值相同不須寫入
                             }
                             else {
                                 //寫入後與現值不同須更新
 
                                 //put, 經toStored與chkRowId
-                                client.put(v.id, chkRowId(toStored(vm), v.id, 'save', k))
+                                client.put(v.id, chkRowId(row, v.id, 'save', k))
 
                                 updated = true
                             }
@@ -1963,20 +1976,11 @@ function WOrmLmdb(opt = {}) {
                 throw bad(`invalid fpTar: ${r}`)
             }
 
-            //realOf, 取路徑之實際位置(wsemi之fsRealPath, 經fs.realpathSync.native解開符號連結、連接點、指向磁碟區路徑之連接點、subst磁碟、8.3短名、\\?\前綴):
-            //尚未存在之各層原樣接回; 懸空連結(目標尚不存在)依其目標續解, 因寫入會落在其目標處; 指回本機之UNC路徑解不開(使用限制); 取不到(null)則用原路徑
-            let realOf = (p) => {
-                return fsRealPath(p) ?? p
-            }
-
             //dir, 目標之絕對路徑; 不得為本資料表自身之資料夾或其內(以實體路徑比對, 經符號連結或連接點之別名亦同):
             //同一路徑或位於其內(wsemi之isPathInside之includeSelf, 按路徑分段判定, 其內名稱以..起首者亦在其內; 帶\\?\長路徑前綴與不帶者視為同一處);
-            //fpTar已於入口檢核為非空且無NUL之字串; storage取自建構時之url/db/cl(含NUL者open()即拋ERR_INVALID_ARG_VALUE, 空字串者取預設值), 不含NUL且非空;
-            //二者經path.resolve後皆不觸及isPathInside對空字串與NUL之拒收(R-PATHIN-01)
+            //fpTar已於入口檢核為非空且無NUL之字串, 資料表之資料夾已於建構時開啟, 故二者皆不觸及isPathInside對空字串與NUL之拒收(R-PATHIN-01)
             let dir = path.resolve(fpTar)
-            let realSrc = realOf(path.resolve(storage))
-            let realDir = realOf(dir)
-            if (isPathInside(realSrc, realDir, { includeSelf: true })) {
+            if (isPathInside(storageReal, realOf(dir), { includeSelf: true })) {
                 throw bad('can not backup by target inside the source table folder')
             }
 

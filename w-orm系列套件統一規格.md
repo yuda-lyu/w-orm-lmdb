@@ -426,7 +426,7 @@ UTF-8／BSON 儲存之後端會把孤立代理字元（UTF-16 代理對被拆開
 
 #### T15.6 現況
 
-w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb 已套（2026-12-30）；w-orm-postgresql、w-orm-reladb、w-orm-mdb 未套。
+w-orm-lmdb、w-orm-level、w-orm-lowdb、w-orm-mongodb 已套（2026-12-30）；w-orm-postgresql、w-orm-reladb 已套（2026-12-31）；w-orm-mdb 已套（2027-01-01）。
 
 ## 各函數規格
 

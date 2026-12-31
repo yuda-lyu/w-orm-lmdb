@@ -10,10 +10,10 @@
   1. **長 64 以上且含 U+0001～U+0004 之主鍵不得寫入**: 原因字串為 `string of 64 or more characters contains U+0001 to U+0004`,通道同其他無效主鍵(`insert`、`insertBulk` 整批 reject,`save` 該筆 `ok: 0`),先於任何寫入.依據: `ordered-binary` 於長 64(`0x40`)以上者不跳脫該些字元,可與較短之主鍵編碼為同一鍵;例 62 個 `a` 接 U+0001,與 62 個 `a` 接 U+0004、U+0001.單一主鍵是否真的相撞無從於寫入時得知,故整類拒絕.
   2. **讀取與刪除不套規則 1**: `selectByPk`、`del` 用 `chkPk`,令舊版所寫入者仍可讀取與刪除;惟 `getValue` 對含該些字元之主鍵另核對列內之 `id`,為他列者視為未命中,不得回傳或刪除他列.
   3. **實際存入之列須有自有之 `id` 且等於其鍵**: 不符者只來自 `toJSON` 之回傳值(`insert`、`insertBulk` 之類別實例,與三個寫入函數之自有 `toJSON` 函數且自有 `constructor` 欄之物件).訊息 `can not <入口> by data[k] whose toJSON does not keep the id`;`insert`、`insertBulk` 整批 reject 且不寫入任何一筆,`save` 該筆 `ok: 0` 而原列不變.
-  4. **檢查者即寫入者**: `toJSON` 每列只呼叫一次以取得待寫入之列,`chkRowId` 檢查之物件即交給 `client.put` 者;不得另行呼叫 `toStored` 再檢查(兩次之回傳值可不同). 是否為一列以 `isRow` 判定(統一規格 T15),`toJSON` 回傳帶自訂標籤之物件而有自有之 `id` 者照收. `save` 之 `procBlob` 於寫入前另呼叫一至二次,只為判定有無 `Blob`(R-VIEWBYTES-01 規則 6),其結果不寫入.
+  4. **檢查者即寫入者**: `toJSON` 每列只呼叫一次以取得待寫入之列,`chkRowId` 檢查之物件即交給 `client.put` 者;不得另行呼叫 `toStored` 再檢查(兩次之回傳值可不同). 是否為一列以 `isRow` 判定(統一規格 T15),`toJSON` 回傳帶自訂標籤之物件而有自有之 `id` 者照收. `save` 之 `procBlob` 於寫入前另呼叫一次,只為判定有無 `Blob`(R-VIEWBYTES-01 規則 6),其結果不寫入(2026-12-31 前為一至二次);其後於寫交易內取一次(`row`),與現值之比對(`isSameStored` 之第三引數)與寫入皆用它.列自有 `toJSON` 函數者不走快速路徑(預讀後即比對),免得多呼叫一次(2027-01-01,排程第 2107 項;改前連同比對共三至五次,輸出每次不同者,比對與寫入非同一份).欄位值為帶 `toJSON` 之類別實例者,快速路徑照走,交易內同樣只取一次.
 - 已知限制: 舊版已寫入之長主鍵之列,與其編碼相同之較短主鍵 `save` 或 `insert` 時仍視為已存在;清除該列後即無此情形.他方直接寫入之列不在本規則.
 - 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `chkPkNew\(|chkRowId\(|hasCtl\(`,預期 `chkPkNew(` 呼叫 1(`getWellFormedMsg`)、`chkRowId(` 呼叫 3(`procWritable`、`save` 之更新與插入)、`hasCtl(` 呼叫 2(`chkPkNew`、`getValue`);`client\.put\(` 4 處皆寫入經 `chkRowId` 者.
-- 測試: `test/unit-find-bypk.test.mjs`(`toJSON` 之回傳值 9 種 × 三個寫入函數 × 兩種物件;長主鍵 12 種 × 三個寫入函數;較短者與含他種控制字元者照常之對照;同鍵之 `selectByPk`、`del`;舊列之讀取與清除).改前 8 案為紅.
+- 測試: `test/unit-find-bypk.test.mjs`(`toJSON` 之回傳值 9 種 × 三個寫入函數 × 兩種物件;長主鍵 12 種 × 三個寫入函數;較短者與含他種控制字元者照常之對照;同鍵之 `selectByPk`、`del`;舊列之讀取與清除).改前 8 案為紅.`toJSON` 之執行次數與每次輸出不同之 8 案(2027-01-01),改前 5 案為紅.
 
 ## R-EVENT-01 事件不得改變回傳結果,整批 reject 者不發逐筆事件
 

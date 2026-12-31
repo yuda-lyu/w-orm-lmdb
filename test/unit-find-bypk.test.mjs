@@ -578,6 +578,79 @@ describe('find-bypk', function() {
             }
         })
 
+        //列自有toJSON函數且自有constructor欄者, 每次之輸出不同: 比對與寫入為同一次之輸出(R-ROWKEY-01規則4);
+        //合併寫入另於寫入前執行一次以判定有無Blob(R-VIEWBYTES-01規則6)
+        let mkCount = (outs) => {
+            let r = { n: 0 }
+            r.row = {
+                id: 'a',
+                constructor: 'x',
+                toJSON: () => {
+                    r.n++
+                    return outs(r.n)
+                },
+            }
+            return r
+        }
+        for (let fn of ['insert', 'insertBulk']) {
+            it(`${fn}: toJSON of a row runs once`, async function() {
+                let wo = mk(newCl())
+                let r = mkCount((n) => ({ id: 'a', v: n }))
+                await wo[fn](r.row)
+                assert.deepEqual([r.n, await wo.select()], [1, [{ id: 'a', v: 1 }]])
+            })
+        }
+        for (let opt of [{}, { merge: false }]) {
+            it(`[修前紅] save ${JSON.stringify(opt)}: toJSON runs once to check for a Blob and once for the content that is compared and written`, async function() {
+                for (let isExist of [false, true]) {
+                    let wo = mk(newCl())
+                    if (isExist) {
+                        await wo.insert({ id: 'a', v: 0 })
+                    }
+                    let r = mkCount((n) => ({ id: 'a', v: n }))
+                    let res = await wo.save(r.row, opt)
+                    assert.deepEqual(res, [{ n: 1, nInserted: isExist ? 0 : 1, nModified: isExist ? 1 : 0, ok: 1 }])
+                    assert.deepEqual([r.n, await wo.select()], [2, [{ id: 'a', v: 2 }]])
+                }
+            })
+            it(`[修前紅] save ${JSON.stringify(opt)}: what toJSON returned for the comparison is what counts`, async function() {
+
+                //第2次(比對所用)與現值相同者不寫入; 不同者寫入該次之輸出, 不得為其後另一次者
+                for (let [outs, nModified, stored] of [
+                    [(n) => ({ id: 'a', v: n === 2 ? 0 : 100 + n }), 0, { id: 'a', v: 0 }],
+                    [(n) => ({ id: 'a', v: n === 2 ? 5 : 0 }), 1, { id: 'a', v: 5 }],
+                    [(n) => ({ id: n > 2 ? 'other' : 'a', v: n }), 1, { id: 'a', v: 2 }],
+                ]) {
+                    let wo = mk(newCl())
+                    await wo.insert({ id: 'a', v: 0 })
+                    let [r] = await wo.save(mkCount(outs).row, opt)
+                    assert.deepEqual([r.ok, r.nModified, r.err], [1, nModified, undefined])
+                    assert.deepEqual(await wo.select(), [stored])
+                }
+            })
+        }
+        it('save: a value of a class with toJSON is compared and written as the same output', async function() {
+            class Money {
+                toJSON() {
+                    Money.n++
+                    return { amt: Money.n }
+                }
+            }
+            Money.n = 0
+            let wo = mk(newCl())
+            await wo.insert({ id: 'a', v: 0 })
+            await wo.save({ id: 'a', v: new Money() })
+            assert.deepEqual(await wo.select(), [{ id: 'a', v: { amt: Money.n } }])
+        })
+        it('save: toJSON of a row that has no constructor field of its own, over a stored row that has one', async function() {
+            let wo = mk(newCl())
+            await wo.insert({ id: 'a', v: 0, constructor: 'k' })
+            let r = mkCount((n) => ({ id: 'a', v: n }))
+            delete r.row.constructor
+            await wo.save(r.row)
+            assert.deepEqual([r.n, await wo.select()], [2, [{ id: 'a', v: 2 }]])
+        })
+
         it('a row that another program wrote under another key is not found by the id it holds', async function() {
             let cl = newCl()
             let raw = openRaw(cl)

@@ -106,7 +106,7 @@ R-MERGETYPE-01 只涉及 `save`,已套(預讀與寫交易內共用 `getNew`);R-V
 
 **規則句**
 
-1. 比對之兩側為寫入後之列(`getNew`)與庫內之列.先以 `isDeepStrictEqual` 比對,相同即止;不同者以前者編碼再解碼之內容(`toRead`)比對,兩側再經 `toStored` 去除值為 `undefined` 之欄.預設與 `merge: false` 共用.
+1. 比對之兩側為寫入後之列(`getNew`)與庫內之列.先以 `isDeepStrictEqual` 比對,相同即止;不同者以前者實際寫入之列(`toStored` 之結果;其後即寫入者由呼叫端給同一份,R-ROWKEY-01 規則 4)編碼再解碼之內容(`toRead`)比對,兩側再經 `toStored` 去除值為 `undefined` 之欄.預設與 `merge: false` 共用.
 2. 編碼器會改變之值(`Set`、`RegExp`、`Error`、類別實例、負零、陣列空位、函數、型別陣列)同值再存不寫入,`nModified` 為 0.
 3. 陣列與 `Set` 之次序、`Map` 之鍵與值皆為內容;物件之鍵序與 `Map` 之項序不是.
 4. 不能編碼或讀取拋錯者判為不同,由其後之寫入以既有通道回報(該筆 `ok: 0`).

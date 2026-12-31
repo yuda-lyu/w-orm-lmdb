@@ -352,6 +352,30 @@ describe('backup', function() {
             }
         })
 
+        it('[修前紅] 以相對路徑建構後改變工作目錄: 來源仍為建構當下所指之資料夾, 其內者拒絕, 他處之同名資料夾照常備份', async function() {
+            let cwd = process.cwd()
+            let wo = mkWo()
+            let src = path.resolve(`${root}/src${seq}/worm/t`)
+            let other = path.resolve(tdir('cwd'))
+            try {
+                await wo.insertBulk(sample(20))
+                fs.mkdirSync(other, { recursive: true })
+                process.chdir(other)
+                await assert.rejects(() => wo.backup(path.join(src, 'sub')), (err) => msgOf(err) === 'can not backup by target inside the source table folder')
+                await assert.rejects(() => wo.backup(src), (err) => msgOf(err) === 'can not backup by target inside the source table folder')
+                assert.strict.deepStrictEqual(fs.readdirSync(src).sort(), ['data.mdb', 'lock.mdb'])
+
+                //以現行工作目錄解析建構時之相對路徑, 所得者為另一處
+                let same = path.join(other, path.relative(cwd, src), 'sub')
+                let r = await wo.backup(same)
+                assert.strict.equal(r.fpData, path.join(same, 'data.mdb'))
+            }
+            finally {
+                process.chdir(cwd)
+                await wo.close()
+            }
+        })
+
         it('相對路徑與含中文、emoji之資料夾名皆可', async function() {
             let wo = mkWo()
             try {
