@@ -2,8 +2,11 @@
 
 本檔只記現況,不寫過程(過程見 `sgud/exp/experience.md`);各功能之規則與盤點指令見 `sgud/rule/rulebook.md`.
 
-- 本輪(2027-01-01,主控,排程第 2107、2096 項,晚於 1.0.131): `save` 之列自有 `toJSON` 函數者,比對與寫入為同一次之輸出(R-ROWKEY-01 規則 4);`backup` 之來源位置於建構當下取得(R-BACKUP-01 規則 2).新案 9 項,改前 6 項為紅.只於 Windows 執行.
-- 前輪(or1923,2026-12-30～31,晚於 1.0.130;w-orm-lowdb、w-orm-lmdb、w-orm-level、w-orm-mongodb 一致): `src/hasRows.mjs`、`src/copyBytes.mjs`、`src/hideAccessors.mjs`、`src/chkStoreOpt.mjs` 四檔與其測試於四套件逐位元組相同(統一規格 T15);內建型別不看標籤,帶欄位者亦不是一列;不能讀取之位元組值整批拒絕;不是一列之元素不複製、不讀取;`opt` 為內建型別之物件者拒絕.本套件另改: `save` 合併寫入而列自有之 `toJSON` 回傳 `Blob` 者整批拒絕.統一規格增 T15〈共用檔〉,比對工具 `test/tools/cmpShared.mjs`.
+- 本輪(om2118,2027-01-02,晚於 1.0.132;w-orm-level、w-orm-lowdb、w-orm-postgresql 同時修正): 快取版次之鍵與 `backup` 之內外判定共用模組層之 `realOf`(R-FILEKEY-01、R-PATHIN-01);備份暫存夾名由 `wsemi` 之 `genTmpFilePath` 產生,前綴 `.backup-` 不變(R-BACKUP-01);`mingo` 直接匯入,`src/reqMingo.js` 與 `hasProtoName` 已刪(R-FIND-01).回傳、事件與訊息不變.
+  - 驗證: `npm test` 為 **5,681 passing / 210 pending / 0 failing**;新寫或改寫之 4 案對改前 `src` 為紅;改前改後對拍 197 批 2,272 步 0 處不同;改動行之機械變異 12 項殺 11,存活 1 項為等價;建置之產物以 `require` 與 `import` 載入實跑相符.
+  - 未涵蓋: 全套只於 Windows 執行;真實路徑之新舊比對另於 Linux 跑 16 格.
+- 前輪(2027-01-01,主控,排程第 2107、2096 項,晚於 1.0.131): `save` 之列自有 `toJSON` 函數者,比對與寫入為同一次之輸出(R-ROWKEY-01 規則 4);`backup` 之來源位置於建構當下取得(R-BACKUP-01 規則 2).新案 9 項,改前 6 項為紅.只於 Windows 執行.
+- 更早(or1923,2026-12-30～31,晚於 1.0.130;w-orm-lowdb、w-orm-lmdb、w-orm-level、w-orm-mongodb 一致): `src/hasRows.mjs`、`src/copyBytes.mjs`、`src/hideAccessors.mjs`、`src/chkStoreOpt.mjs` 四檔與其測試於四套件逐位元組相同(統一規格 T15);內建型別不看標籤,帶欄位者亦不是一列;不能讀取之位元組值整批拒絕;不是一列之元素不複製、不讀取;`opt` 為內建型別之物件者拒絕.本套件另改: `save` 合併寫入而列自有之 `toJSON` 回傳 `Blob` 者整批拒絕.統一規格增 T15〈共用檔〉,比對工具 `test/tools/cmpShared.mjs`.
   - 驗證: `npm test` 為 **5669 passing / 210 pending / 0 failing**(2026-12-31 發布前另改: 實際存入之列是否為一列以 `isRow` 判定,`toJSON` 回傳帶自訂標籤之物件而保有 `id` 者照收;README 之 `Blob` 一句限縮為實際拒絕之情形);改前改後對拍 300 組、4,200 個操作 0 處不同;機械變異 共用檔 335 項殺 327(其餘 6 項等價、2 項為懸置),`copyRows.mjs` 與 `cloneRows.mjs` 26 項、`WOrmLmdb.mjs` 16 項全殺.
   - 未涵蓋: 只於 Windows 執行.共用檔其後已由 w-orm-postgresql、w-orm-reladb、w-orm-mdb 套用(2027-01-01 比對七套件皆相同).
 - 更早(ka1773 與續輪 ka1773b,2026-12-28～29,晚於 1.0.129;w-orm-lowdb、w-orm-level、w-orm-lmdb 一致): 事件改經 wsemi `evEmit` 派發;批次內有不是一列之元素者整批拒絕;檢核與寫入皆不執行呼叫端之程式;他領域之 `Date`、`Map`、`ArrayBuffer` 等與本領域者結果相同.本套件另改 `useCache` 之快取於同行程內任何實例寫入該資料表後失效.統一規格已同步;ka1773b 於本套件只加測試,未改 `src`.皆見 `rulebook_evt.md` 與 README〈Breaking changes〉.
@@ -15,7 +18,7 @@
   - 主控驗收與外審後(同日): 另以整批插入與刪除為原子寫入之獨立程式驗同一時點(75 輪、17,987 次查詢 0 不符);外審 7 項已處置,已分離之 `Buffer` 改為整批拒絕;全套重跑 5379 passing / 210 pending / 0 failing(w-package-tools 1.1.45).
   - 未涵蓋: 只於 Windows 實測.已知限制: `Map` 之物件鍵不複製.
 - 更早(oa1681b,2026-12-27;排程第 1681 項甲輪與其修正輪,w-orm-lmdb、w-orm-level、w-orm-lowdb 三套件一致): 決定儲存位置之設定(`opt` 本身、`opt.url`、`opt.db`、`opt.cl`)給了而無效者,及任一段以點結尾者,於建構時拋錯,不再改用預設位置;`save` 之 `option.autoInsert`、`option.merge` 讀取即拋錯者整批拒絕.皆為破壞性變更,見 README 與帳本〈破壞性變更紀錄〉.其餘四個 w-orm 套件尚未套用(乙輪).歷輪紀錄見 `state_rounds_20261224.md`.
-- 版號與依賴: `package.json` 為 1.0.131;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.135`.`dist/`、`docs/` 於發布時產製.
+- 版號與依賴: `package.json` 為 1.0.132;`lmdb ^3.5.12`、`mingo ^7.2.8`、`wsemi ^1.9.137`.`dist/`、`docs/` 於發布時產製.
 - 前次驗證(oa1681b,2026-12-27,晚於 1.0.127): `npm test` 為 **5323 passing / 211 pending / 0 failing**;名稱以點結尾之 30 案對改前 `src` 為紅;改前改後對拍 1,200 組有效設定(6,058 次操作,含使用端回呼之次數與次序)0 處不同;逐行改壞 18 項皆抓到.五個下游以改動後之 `src` 試跑全數通過.只於 Windows 實測;本輪無外審.
 - 前次驗證(2026-12-27,主控,第 1684、1687 項,晚於 1.0.126): lmd-1238: `npm test` 為 **4857 passing / 211 pending / 0 failing**;eslint 只有既有之 1 項.獨立驗收: `select` 12,000 組、`delAll` 1,200 組與自寫之判定 0 處不符.複製速度: 2 萬列 32 → 36 毫秒;含大型 `Buffer` 者大幅變快(20 列各 1 MB 為 6 毫秒,原 2 列即 313 毫秒).以改動後之 `src` 試跑五個下游(資料管線與四個知識套件)全數通過,失敗 0.逐行改壞 22 項,抓到 21 項,餘 1 項(列內 `id` 為繼承者)補案後亦抓到.本輪無外審.
 - 前次驗證(lm1625,2026-12-27,條件以字串限定主鍵者只讀取該些列,晚於 1.0.125): `npm test` 為 **4846 passing / 211 pending / 0 failing**;`unit-find-bypk`、`unit-crossprocess` 於 wsemi 1.9.128 為 114 passing.改前改後對拍: `select` 4,200 組、`delAll` 420 組 0 處不同(不含 README 所載之三項差異).變異與修前紅見帳本 R-PKFIND-01.外審 1 項(相異之兩主鍵編碼為同一鍵時重複回傳)已修並增 1 案;只於 Windows 實測.

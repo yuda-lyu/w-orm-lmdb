@@ -154,37 +154,29 @@ describe('unit-filekey', function() {
         }
     })
 
-    it('目錄連結之後接..者, 以系統之解析結果判定是否為同一資料夾', async function() {
-        let orig = fs.realpathSync.native
-        for (let isSame of [true, false]) {
-            let fd = mkDir()
-            let fd2 = mkDir()
-            fs.mkdirSync(`${fd2}/lk`)
-            let a = mk({ url: `${fd}/Db`, useCache: true })
-            assert.deepEqual(await a.select(), [])
+    it('目錄連結之後接..者, 以該平台實際開啟之資料夾判定是否為同一個: Windows為連結所在之資料夾, 其他平台為連結目標之上層', async function() {
+        let fd = mkDir()
+        let fd2 = mkDir()
+        fs.mkdirSync(`${fd}/sub`)
+        fs.symlinkSync(path.resolve(fd, 'sub'), `${fd2}/lk`, 'junction')
+        let a = mk({ url: `${fd}/Db`, useCache: true })
+        let a2 = mk({ url: `${fd2}/Db`, useCache: true })
+        assert.deepEqual(await a.select(), [])
+        assert.deepEqual(await a2.select(), [])
 
-            //以注入重現Windows以外之平台: fd2/lk/.. 由系統解析為fd
-            let b = null
-            fs.realpathSync.native = (p, ...args) => {
-                let s = String(p).replace(/\\/g, '/')
-                return isSame && s.includes('/lk/..') ? orig(s.replace(`${fd2}/lk/..`, fd), ...args) : orig(p, ...args)
-            }
-            try {
-                b = mk({ url: `${fd2}/lk/../Db` })
-            }
-            finally {
-                fs.realpathSync.native = orig
-            }
-            let raw = (await import('lmdb')).open({ path: `${fd}/Db/worm/t`, compression: true, useVersions: true })
-            try {
-                await raw.put('now', { id: 'now' })
-                await b.insert({ id: 'k' })
-                assert.deepEqual(ids(await a.select()), isSame ? ['now'] : [])
-            }
-            finally {
-                await raw.close()
-            }
-        }
+        //b寫入後, 只有實際開啟同一資料夾者之快取失效
+        let b = mk({ url: `${fd2}/lk/../Db` })
+        await b.insert({ id: 'k' })
+        assert.deepEqual(ids(await a.select()), isWin ? [] : ['k'])
+        assert.deepEqual(ids(await a2.select()), isWin ? ['k'] : [])
+    })
+
+    it('路徑之實際位置只由realOf一處取得(wsemi之fsRealPath), 版次之鍵與備份目標之內外判定共用', function() {
+        let code = fs.readFileSync(new URL('../src/WOrmLmdb.mjs', import.meta.url), 'utf8').split(/\r?\n/).filter((v) => !/^\s*(\/\/|\*|\/\*)/.test(v)).join('\n')
+        let count = (re) => (code.match(re) ?? []).length
+        assert.equal(count(/realpathSync/g), 0)
+        assert.equal(count(/\bfsRealPath\(/g), 1)
+        assert.equal(count(/\brealOf\(/g), 3) //getVer、storageReal、backup之目標
     })
 
     it('取不到真實路徑時以絕對路徑判定: Windows不分大小寫, 其他平台大小寫不同者為不同資料夾', async function() {

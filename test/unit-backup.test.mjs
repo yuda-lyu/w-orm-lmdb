@@ -1195,16 +1195,7 @@ describe('backup', function() {
                 for (let i = 0; i < 4; i++) {
                     let t = tdir('par')
 
-                    //凍結Date.now使兩次呼叫之毫秒時間相同(暫存夾名撞名之最壞情形), 暫存夾名須靠序號與亂數區分
-                    let origNow = Date.now
-                    Date.now = () => 1700000000000
-                    let rr = null
-                    try {
-                        rr = await Promise.allSettled([wo.backup(t), wo.backup(t)])
-                    }
-                    finally {
-                        Date.now = origNow
-                    }
+                    let rr = await Promise.allSettled([wo.backup(t), wo.backup(t)])
                     let ok = rr.filter((v) => v.status === 'fulfilled')
                     let ng = rr.filter((v) => v.status === 'rejected')
                     assert.strict.equal(ok.length, 1, `iteration ${i}: exactly one should succeed: ${JSON.stringify(rr.map((v) => v.status))}`)
@@ -1220,6 +1211,105 @@ describe('backup', function() {
                 }
             }
             finally {
+                await wo.close()
+            }
+        })
+
+        //withSecondAtMkdir, 於第一個備份將建立暫存子資料夾之時點(已通過目標為空之檢查), 對同一目標再起第二個備份, 使兩者皆走到建立暫存子資料夾;
+        //回傳兩者之結果與依序嘗試建立之暫存子資料夾名稱
+        let withSecondAtMkdir = async(wo, t) => {
+            let origMkdir = fs.mkdirSync
+            let names = []
+            let second = null
+            fs.mkdirSync = (p, ...rest) => {
+                let name = path.basename(String(p))
+                if (rest.length === 0 && name.startsWith('.backup-')) {
+                    if (second === null) {
+                        second = []
+                        second.push(wo.backup(t))
+                    }
+                    names.push(name)
+                }
+                return origMkdir(p, ...rest)
+            }
+            try {
+                let first = wo.backup(t)
+                let rr = await Promise.allSettled([first, second?.[0]])
+                return { first: rr[0], second: rr[1], names }
+            }
+            finally {
+                fs.mkdirSync = origMkdir
+            }
+        }
+
+        it('兩個備份同時於同一目標內建立暫存子資料夾: 名稱為.backup-<行程編號>.<8碼英數>而相異, 至多一個成功且完整, 無暫存殘餘', async function() {
+            let wo = mkWo()
+            try {
+                await wo.insertBulk(sample(20))
+                let rs = await rowsOf(wo)
+                let t = tdir('same-time')
+                let r = await withSecondAtMkdir(wo, t)
+
+                //帳本R-BACKUP-01規則3: 名稱之形式; 並行之備份不撞名
+                assert.strict.equal(r.names.length, 2)
+                for (let name of r.names) {
+                    assert.strict.match(name, new RegExp(`^\\.backup-${process.pid}\\.[0-9A-Za-z]{8}$`))
+                }
+                assert.strict.notEqual(r.names[0], r.names[1])
+
+                //規則3: 移入前目標內另有他物(他次備份之暫存夾或成果)者拒絕, 不合併、不覆蓋
+                let rr = [r.first, r.second]
+                let ok = rr.filter((v) => v.status === 'fulfilled')
+                assert.strict.ok(ok.length <= 1)
+                for (let v of rr.filter((v) => v.status === 'rejected')) {
+                    assert.strict.equal(msgOf(v.reason), 'can not backup by target folder which is not empty')
+                }
+                assert.strict.deepStrictEqual(fs.existsSync(t) ? fs.readdirSync(t) : [], ok.length === 1 ? ['data.mdb'] : [])
+                if (ok.length === 1) {
+                    let wr = restore(ok[0].value.fpData)
+                    try {
+                        assert.strict.deepStrictEqual(await rowsOf(wr), rs)
+                    }
+                    finally {
+                        await wr.close()
+                    }
+                }
+            }
+            finally {
+                await wo.close()
+            }
+        })
+
+        it('目標內已有同名之暫存子資料夾(他次備份所建立): 後到者reject而不使用亦不刪除之, 先到者照常完成', async function() {
+            let wo = mkWo()
+            let origRandom = crypto.randomBytes
+            try {
+                await wo.insertBulk(sample(20))
+                let rs = await rowsOf(wo)
+                let t = tdir('same-name')
+
+                //固定亂數, 使兩個備份取得相同之名稱
+                crypto.randomBytes = (n) => Buffer.alloc(n, 1)
+                let r = await withSecondAtMkdir(wo, t)
+                crypto.randomBytes = origRandom
+                assert.strict.equal(r.names.length, 2)
+                assert.strict.equal(r.names[0], r.names[1])
+
+                //規則3: 建立成功後才記入, 撞名者之失敗清理不刪他次備份之暫存夾
+                assert.strict.equal(r.first.status, 'rejected')
+                assert.strict.match(msgOf(r.first.reason), /^can not backup, EEXIST/)
+                assert.strict.equal(r.second.status, 'fulfilled', msgOf(r.second.reason))
+                assert.strict.deepStrictEqual(fs.readdirSync(t), ['data.mdb'])
+                let wr = restore(r.second.value.fpData)
+                try {
+                    assert.strict.deepStrictEqual(await rowsOf(wr), rs)
+                }
+                finally {
+                    await wr.close()
+                }
+            }
+            finally {
+                crypto.randomBytes = origRandom
                 await wo.close()
             }
         })

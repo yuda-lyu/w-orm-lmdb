@@ -62,3 +62,5 @@
 | 2026-12-30 | 自有套件 | w-orm-lmdb、w-orm-level、w-orm-lowdb(`toolg/gDistRollup.mjs`) | #56 匯入 `getFiles` 而未使用;w-orm-lowdb 之 `fs` 等 Node 模組未列入外部清單,編譯時印「treating as external」而結果正確.未改 | 試編於 `./tmp/` |
 | 2026-12-30 | 全域技能 | role-coder-for-test(§1) | #57 建議補一條: 斷言之實際值不得寫成 `實際值 ?? 期望值`,實際值為 `undefined` 時恆真;盤點 `??` 右側與期望值相同之斷言 | 經驗〈or1923〉 |
 | 2026-12-31 | 全域技能 | role-coder-for-validate(Step 2 第 6 點) | #58 「易漏者」建議補一條: 改判定、複製或讀取之次序時,以「被讀取或陷阱被呼叫幾次」為斷言之案也會轉紅,依匯入與函數名稱搜不到;另搜 `ownKeys`、計次之 getter 與計數變數 | w-orm-level 之經驗〈or1923〉 |
+| 2027-01-02 | 自有套件 | w-orm-lmdb(`toolg/gDistRollup.mjs`) | #59 `backup` 之暫存夾名改用 `wsemi` 之 `genTmpFilePath` 後,產物多出 `os`、`crypto` 兩個 Node 模組,未列入 `globals` 與 `external`,編譯時印「treating as external」與「guessing」而結果正確.建議補列 | 試編於 `./tmp/`;以 `require` 與 `import` 載入產物實跑相符 |
+| 2027-01-02 | 自有套件 | w-orm-lmdb(`toolg/gDistRollup.mjs`) | (處置,承接 #59)已補列 `os`、`crypto`;試編無警告 | `toolg/gDistRollup.mjs` |

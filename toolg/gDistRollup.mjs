@@ -17,6 +17,8 @@ rollupFiles({
         'mingo': 'mingo',
         'fs': 'fs',
         'path': 'path',
+        'os': 'os',
+        'crypto': 'crypto',
     },
     external: [
         'util',
@@ -24,6 +26,8 @@ rollupFiles({
         'mingo',
         'fs',
         'path',
+        'os',
+        'crypto',
     ],
 })
 

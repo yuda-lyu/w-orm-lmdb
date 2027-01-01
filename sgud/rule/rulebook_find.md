@@ -40,7 +40,7 @@
 - 狀態: 已套(2026-10-12;規則 3~5 為 2026-12-24,排程第 1534 項).
 - 規則:
   1. delAll 一律直讀資料庫,不經 useCache 之快取(比照規格 w-orm-level 段第 761 行): 條件以字串限定主鍵者經 `readByPks('delAll', pks)` 只讀該些主鍵之列(R-PKFIND-01,2026-12-27 起),其餘經 `readAll('delAll')`,於呼叫當下同步讀完而不分段(R-READ-01 規則 4): 刪除當下雖再判條件(規則 3)而不致誤刪,分段仍會拉長候選之讀取至刪除之間隔,使其間他人才改為符合者(已知限制 ①)更常漏刪.
-  2. 刪除對象以規則 1 之讀取取得各筆 `{key, value}`;有條件者逐筆以 `new mingo.Query(fc).test(value)` 判定命中(`fc` 為 R-FIND-01 入口檢核所回傳之複本, 2026-10-17 起; 此前直接用呼叫端之 `find`),並**依資料庫之實際鍵刪除**(2026-10-14 起,主控裁示 D4).不得以一般物件加 `in`(含 wsemi `haskey`)判定: 主鍵為 constructor、toString、__proto__ 等會因原型鏈被誤判;亦不得以值之 `id` 欄刪除: 值不帶有效 id 者(他方寫入)使 `client.del(undefined)` 拋錯,整表無從以 delAll 清空、其前已刪者不回滾,且該錯誤若為該事件迴圈第一筆寫入,其後立即之 close 使行程崩潰(R-WRITE-02).
+  2. 刪除對象以規則 1 之讀取取得各筆 `{key, value}`;有條件者逐筆以 `new Query(fc).test(value)`(mingo)判定命中(`fc` 為 R-FIND-01 入口檢核所回傳之複本, 2026-10-17 起; 此前直接用呼叫端之 `find`),並**依資料庫之實際鍵刪除**(2026-10-14 起,主控裁示 D4).不得以一般物件加 `in`(含 wsemi `haskey`)判定: 主鍵為 constructor、toString、__proto__ 等會因原型鏈被誤判;亦不得以值之 `id` 欄刪除: 值不帶有效 id 者(他方寫入)使 `client.del(undefined)` 拋錯,整表無從以 delAll 清空、其前已刪者不回滾,且該錯誤若為該事件迴圈第一筆寫入,其後立即之 close 使行程崩潰(R-WRITE-02).
   3. **刪除當下再判條件**: 規則 2 所得之鍵只是候選;於同一個 `client.childTransaction`(`:1621`)之同步回調內逐鍵重讀再判,仍命中才 `client.remove`,`nDeleted` 為實際刪除數.有條件者以 `client.get` 重讀,**回 `undefined`(已不存在)者須先排除**——mingo 對 `undefined` 判 `{ st: { $ne: 'new' } }`、`{ x: null }` 為命中(實測);無條件者以 `client.doesExist` 判,不解碼,故預讀後才變成無法解碼之列仍可刪除.
   4. **全有全無**: 任一列重讀拋錯(無法解碼)或提交失敗者整個交易回滾,整批 reject 而一筆不刪.須用 `childTransaction`;非同步 `client.transaction` 之回調拋錯時已刪者不回滾(實測,同 R-WRITE-01 規則 3).
   5. **無候選鍵者不開寫交易**: 直接回 `{ n: 0, nDeleted: 0, ok: 1 }`,因此於關閉前已完成全部資料庫存取而照常回傳(R-CLOSE-01 規則 3).不改採「整張表於寫交易內掃描」: 寫鎖持有時間隨全表增長,且無命中而遇關閉時會改為 reject.
@@ -52,15 +52,15 @@
 ## R-FIND-01 條件(find)之入口檢核
 
 - 狀態: 已套(2026-10-17,第 33 項批 1;外審處置見主控任務 20261017093849 之 `agent-out/run02-實作報告.md`).
-- 單一擁有者: `select`(`:339`)與 `delAll`(`:1131`)入口對 wsemi `cvOrmFind` 之呼叫(`:350`、`:1143`),及其後 select、delAll 共用之逐筆判定 `mkMatch`(`:158`,含 `hasProtoName` `:140`).共用規則與契約案例表之單一擁有者為 wsemi(`src/cvOrmFind.mjs`、`src/_cvOrmFindCases.mjs`,wsemi ≥ 1.9.19,其帳本 R-FIND-01);本套件**不得**自行放寬運算子或欄名,亦不得把後端專屬限制搬入共用函數,不傳 `opt`(`$in` 上限即共用預設 10000,本套件無更低之後端限制).
+- 單一擁有者: `select`(`:339`)與 `delAll`(`:1131`)入口對 wsemi `cvOrmFind` 之呼叫(`:350`、`:1143`),及其後 select、delAll 共用之逐筆判定 `mkMatch`.共用規則與契約案例表之單一擁有者為 wsemi(`src/cvOrmFind.mjs`、`src/_cvOrmFindCases.mjs`,wsemi ≥ 1.9.19,其帳本 R-FIND-01);本套件**不得**自行放寬運算子或欄名,亦不得把後端專屬限制搬入共用函數,不傳 `opt`(`$in` 上限即共用預設 10000,本套件無更低之後端限制).
 - 規則:
   1. 入口順序: closed(R-CLOSE-01)→ find 檢核 → 讀取(`getData`/`readAll`).檢核自成一個 `try`(置於主 `try` 之前),失敗即走 `emitError`(於 reject 之前恰一次)後 `Promise.reject`,訊息原樣(`invalid find: <原因> at [<路徑>]`),不發 `change`,不讀取、不刪除、不重設快取;**不進入主 try 之 catch**: delAll 之 catch 於實例已關閉時會把任何錯誤改寫為 closed 訊息,不得套用於檢核之錯誤(外審發現: 檢核途中被關閉時 select 與 delAll 訊息不對稱).
   2. 檢核所回傳之全新 null 原型複本 `fc` 為其後**唯一**使用之條件: `mkMatch(fc)`、錯誤訊息皆用 `fc`,不再讀呼叫端之 `find`;複本無自有鍵(`Reflect.ownKeys(fc).length === 0`,即未給、`undefined`、`{}`)走「全部」分支.已移除 `iseobj(find)` 之分支判斷.
   3. `select` 與 `delAll` 經同一檢核、同一規則、同一逐筆判定 `mkMatch(fc)`(`select` 以 `ltdt.filter(mkMatch(fc))`,與原 `q.find(ltdt).all()` 等價: mingo 之 `find` 即以 `test` 過濾; 系列最低要求①: select 命中之數據即 delAll 刪除之數據).
   4. `useCache` 已填入快取時,壞條件仍 reject(檢核先於 `getData`),合法條件亦只用複本.
   5. 本套件屬 MongoDB 式族(`$ne: x`、`$nin` 含 null 與缺欄之列,`$ne: null` 排除之),命中集合取案例表 `ids.mongo`;lmdb 原生保存 Date,Date 條件不需轉換.
-  6. **欄名同於 `Object.prototype` 成員**(`constructor`、`toString`、`hasOwnProperty`、`valueOf` 等,白名單內合法): mingo 7.2.4 以屬性存取取值,其原型成員過濾因 `new Set(….find(...))` 之筆誤(應為 `filter`)失效,數據無此自有欄位時取到繼承之函數而非缺欄,使 `{constructor:null}` 無命中、`{constructor:{$ne:null}}` 命中全部而 delAll 刪光(修前即如此,外審 sol F2/opus F2 發現).`hasProtoName(fc)` 判定複本之欄名(含 `$and/$or` 內子條件)是否屬 `Object.prototype` 成員,是者 `mkMatch` 改以 null 原型淺複本(`Object.assign(Object.create(null), v)`,只含自有可列舉欄位)判定,命中者仍回傳原數據;否者維持直接 `q.test(v)`(不增加成本).
-- 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `cvOrmFind\(|mkMatch\(|new mingo\.Query\(|iseobj\(find\)|hasProtoName\(`.預期: `cvOrmFind(` 2 處(select、delAll)、`mkMatch(` 定義 1 + 呼叫 2、`new mingo.Query(` 1 處(在 mkMatch 內,傳 `fc`)、`iseobj(find)` 0 處.再 Grep 搜 `\bfind\b`,逐一確認除入口外無其他讀取 `find` 處.
+  6. **欄名同於 `Object.prototype` 成員**(`constructor`、`toString`、`hasOwnProperty`、`valueOf` 等,白名單內合法): 數據無此自有欄位者視為缺欄(`{constructor:null}` 命中、`{constructor:{$ne:null}}` 不命中),不取到繼承之函數.由 mingo 處理(下限 `^7.2.8`),本套件不另寫防護(2026-10 因 mingo 7.2.4 之缺陷所加之 `hasProtoName` 與 null 原型複本,2027-01-02 移除);調低 mingo 下限者須先重跑下列測試之〈原型成員欄名〉各案.
+- 盤點指令: Grep `src/WOrmLmdb.mjs` 搜 `cvOrmFind\(|mkMatch\(|new Query\(|iseobj\(find\)|hasProtoName\(`.預期: `cvOrmFind(` 2 處(select、delAll)、`mkMatch(` 定義 1 + 呼叫 2、`new Query(` 1 處(在 mkMatch 內,傳 `fc`)、`iseobj(find)`、`hasProtoName(` 0 處.再 Grep 搜 `\bfind\b`,逐一確認除入口外無其他讀取 `find` 處.
 - 站點全集與判準: `select` `:350`(檢核)、`:370`(判定)已套;`delAll` `:1143`(檢核)、`:1164`(判定)已套;`selectByPk`、`insert`、`insertBulk`、`save`、`del` 不接受 find(不適用).
 - 軸(測試輸入空間): 案例表 241 案(T 頂層、E 純量、C 比較、I in/nin、L 邏輯、N null、F 欄名、X 白名單外、V 值形狀、H 異常結構與規模)× {select, delAll} ×(REJ 案: 訊息**逐字等於** `cvOrmFind` 直接給出者、error 事件恰一次且先於 reject、不發 change、資料不變; OK/ALL 案: 命中集合、刪除集合等於 select 命中集合、`n`/`nDeleted`)+ 複本(翻轉讀值之 Proxy ×{頂層, `$or` 內, 運算子物件內}×{select, delAll}; 熱快取×{select, delAll}; `ownKeys` 第 1 次回 `['g']` 其後回 `[]` 之 Proxy(空條件分支須依複本);呼叫端物件不被改動)+ 時序(已關閉先於檢核;關閉進行中先於檢核;檢核途中被關閉仍為 invalid find;檢核先於讀取,以無法解碼之紀錄驗證;`useCache`;`delAll` 壞條件 reject 後立即 `close()` 不崩潰)+ 原型成員欄名(14 種條件 × {select, delAll} + 對照組)+ Date(原生,各運算子與邏輯位置,含完整 `{n,nDeleted,ok}`).
 - 測試: `test/unit-find-whitelist.test.mjs`(286 案)、`test/tools/closeAfterReject.mjs` 之情境 `delAllBadFind`.單檔指令: `npx mocha --no-parallel test/unit-find-whitelist.test.mjs --timeout 180000`.
@@ -72,7 +72,7 @@
 ## 〔條件(find)之支援範圍〕(主控 2026-10-16 依使用者交辦寫入;2026-10-17 白名單實作後更新)
 
 - 系列盤點與處置原則:dspec `w-orm系列條件語法支援盤點.md`.
-- 轉譯路徑(2026-10-17 起):入口先經 wsemi `cvOrmFind` 檢核(R-FIND-01),select 以 mingo 7.2.4 之 `new mingo.Query(fc).find(...)`、delAll 以同一複本 `fc` 之 `q.test(dt)` 逐筆判定(同一引擎、同一條件複本).
+- 轉譯路徑(2026-10-17 起):入口先經 wsemi `cvOrmFind` 檢核(R-FIND-01),select 與 delAll 皆經 `mkMatch(fc)` 以 mingo 之 `new Query(fc)` 之 `q.test(dt)` 逐筆判定(同一引擎、同一條件複本).
 - 支援範圍(2026-10-17 起):**系列條件白名單**(〈系列條件白名單〉;細節與上限見 wsemi `cvOrmFind` 與規格 T11)——頂層未給/`undefined`/`{}` 為全部、欄位等值(純量)、`$eq $ne $gt $gte $lt $lte`、`$in $nin`、文件層 `$and $or`;mingo 運算子全集(`$not $nor $regex $options $exists $type $mod $elemMatch $size $all $expr $where` 等)自此**不再支援**(原支援範圍見〈破壞性變更紀錄〉).
 - 不支援之處置:白名單外者由 `cvOrmFind` 於入口整批 reject(`invalid find: <原因> at [<路徑>]`),不再仰賴 mingo 之 `unknown query operator`.
 - 語意:NULL 為 MongoDB 式(`{f:null}` 含缺欄;`$ne`、`$nin` 亦含 null 與缺欄之列;`$ne:null` 排除缺欄與 null);可攜寫法見 README.原 README 註解「mingo 不支援 regex」與 mingo 7.2.4 不符之文件錯誤已於 2026-10-17 更正為「系列條件白名單不支援 `$regex`」(`README.md`、`g-basic.mjs`).

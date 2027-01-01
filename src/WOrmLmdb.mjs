@@ -2,8 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { isDeepStrictEqual } from 'util'
 import { open, ABORT, IF_EXISTS, keyValueToBuffer } from 'lmdb'
-// import mingo from 'mingo' //mingo內未更新import寫法, 會導致ERR_UNSUPPORTED_DIR_IMPORT, 故須改用require引入使用
-import mingo from './reqMingo.js'
+import { Query } from 'mingo'
 import size from 'lodash-es/size.js'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
@@ -18,6 +17,7 @@ import chkReadable from 'wsemi/src/chkReadable.mjs'
 import evem from 'wsemi/src/evem.mjs'
 import evEmit from 'wsemi/src/evEmit.mjs'
 import genIDSeq from 'wsemi/src/genIDSeq.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import cvOrmFind from 'wsemi/src/cvOrmFind.mjs'
 import chkOrmStr from 'wsemi/src/chkOrmStr.mjs'
@@ -48,15 +48,17 @@ let msSeg = 4
 let kpVer = new Map()
 
 
+//realOf, 取路徑之實際位置(wsemi之fsRealPath: 解開符號連結、連接點、指向磁碟區路徑之連接點、subst磁碟、8.3短名、\\?\前綴; 連結之後接..者依該平台實際開啟之次序):
+//尚未存在之各層原樣接回; 懸空連結(目標尚不存在)依其目標續解, 因寫入會落在其目標處; 指回本機之UNC路徑解不開(使用限制); 取不到(null)則用path.resolve
+let realOf = (p) => {
+    return fsRealPath(p) ?? path.resolve(p)
+}
+
+
 //getVer, 取資料表之版次, storage為已存在之資料夾: 同一資料夾之不同寫法(相對與絕對、.與..、目錄連結)得同一個;
-//Windows之檔名不分大小寫, 故統一為小寫; 其他平台大小寫不同者為不同資料夾;
-//先由系統解析, 使目錄連結之後接..者與實際開啟之資料夾一致(path.resolve以字面消去.., 於Windows以外之平台會指到他處); 無法解析者依path.resolve
+//Windows之檔名不分大小寫, 故統一為小寫; 其他平台大小寫不同者為不同資料夾
 let getVer = (storage) => {
-    let p = path.resolve(storage)
-    try {
-        p = fs.realpathSync.native(storage)
-    }
-    catch (err) {}
+    let p = realOf(storage)
     p = process.platform === 'win32' ? p.toLowerCase() : p
     if (!kpVer.has(p)) {
         kpVer.set(p, { n: 0 })
@@ -286,12 +288,6 @@ function WOrmLmdb(opt = {}) {
     //ver, 資料表之資料夾於開啟後必已存在
     ver = getVer(storage)
 
-    //realOf, 取路徑之實際位置(wsemi之fsRealPath, 經fs.realpathSync.native解開符號連結、連接點、指向磁碟區路徑之連接點、subst磁碟、8.3短名、\\?\前綴):
-    //尚未存在之各層原樣接回; 懸空連結(目標尚不存在)依其目標續解, 因寫入會落在其目標處; 指回本機之UNC路徑解不開(使用限制); 取不到(null)則用原路徑
-    let realOf = (p) => {
-        return fsRealPath(p) ?? path.resolve(p)
-    }
-
     //storageReal, 資料表資料夾之實際位置, 供backup判定目標之內外; 於建構當下取得, 相對之位置不隨其後工作目錄之改變而指到他處
     let storageReal = realOf(storage)
 
@@ -454,33 +450,11 @@ function WOrmLmdb(opt = {}) {
         return ltkv
     }
 
-    //hasProtoName, 檢核後複本之欄名是否同於Object.prototype之成員(constructor、toString、valueOf、hasOwnProperty等):
-    //此類欄名屬白名單內之合法欄名, 但mingo以屬性存取取值, 數據無此自有欄位時會取到繼承之成員(函數)而非缺欄,
-    //使{constructor:null}無命中、{constructor:{$ne:null}}命中全部(delAll因而刪光); 欄名只會出現於複本之鍵(含$and/$or內之子條件)
-    let hasProtoName = (fc) => {
-        for (let k of Object.keys(fc)) {
-            if (k === '$and' || k === '$or') {
-                for (let sub of fc[k]) {
-                    if (hasProtoName(sub)) {
-                        return true
-                    }
-                }
-            }
-            else if (k in Object.prototype) {
-                return true
-            }
-        }
-        return false
-    }
-
     //mkMatch, 依檢核後複本建立逐筆命中判定, select與delAll共用同一判定(系列最低要求①: select命中之數據即delAll刪除之數據);
-    //欄名同於Object.prototype成員者, 改以null原型之淺複本(只含自有可列舉欄位)判定, 令其與一般不存在之欄位同為缺欄語意, 命中者仍回傳原數據
+    //欄名同於Object.prototype成員者(constructor、toString等)與一般不存在之欄位同為缺欄語意, 由mingo自7.2.8起判定, 故其下限版本不可調低
     let mkMatch = (fc) => {
-        let q = new mingo.Query(fc)
-        if (!hasProtoName(fc)) {
-            return (v) => q.test(v)
-        }
-        return (v) => q.test(isobj(v) ? Object.assign(Object.create(null), v) : v)
+        let q = new Query(fc)
+        return (v) => q.test(v)
     }
 
     //getData, 供select使用, 依useCache使用快取, mode為呼叫之操作別, fc為檢核後之條件, 回傳命中之列
@@ -1915,9 +1889,6 @@ function WOrmLmdb(opt = {}) {
         return res
     }
 
-    //nBackup, 備份序號(暫存子資料夾命名用)
-    let nBackup = 0
-
     /**
      * 一致性備份(w-orm-lmdb專屬擴充, 系列其他後端無對應函數)
      *
@@ -2004,10 +1975,9 @@ function WOrmLmdb(opt = {}) {
                 created = fs.mkdirSync(dir, { recursive: true })
 
                 //tmp, 先備份於目標內之暫存子資料夾, 完成後改名移入, 目標內之data.mdb因而恆為完整;
-                //名稱含序號與亂數, 令同一程序同一毫秒對同一目標之並行備份不致撞名; 建立成功後才記入tmp,
+                //名稱為.backup-<行程編號>.<8碼亂數>(wsemi之genTmpFilePath), 令並行之備份不致撞名; 建立成功後才記入tmp,
                 //使失敗清理只移除本次建立者(撞名時不誤刪他人之暫存夾)
-                nBackup++
-                let dirTmp = path.join(dir, `.backup-${process.pid}-${Date.now()}-${nBackup}-${Math.random().toString(36).slice(2, 8)}`)
+                let dirTmp = genTmpFilePath('', { fd: dir, prefix: '.backup-' })
                 fs.mkdirSync(dirTmp)
                 tmp = dirTmp
                 await client.backup(tmp, compact)
